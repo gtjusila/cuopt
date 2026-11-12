@@ -56,7 +56,7 @@ void fix_and_propagate_t<i_t, f_t>::run()
   problem->handle_ptr->sync_stream();
   CUOPT_LOG_INFO(
     "[Fix and propagate] Initial propagation: termination %d, "
-    "infeasible constraints %d, iterations %d",
+    "infeasible constraints %d, rounds %d",
     static_cast<int>(termination),
     propagation.infeas_constraints_count,
     propagation.solve_iter);

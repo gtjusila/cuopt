@@ -257,7 +257,8 @@ class load_balanced_bounds_presolve_t {
   i_t infeas_constraints_count      = 0;
   bool infeas_cnst_slack_set_to_nan = false;
   lb_probing_cache_t<i_t, f_t> probing_cache;
-  i_t solve_iter;
+  // Completed activity/update rounds, including the final no-update round.
+  i_t solve_iter{0};
 };
 
 }  // namespace cuopt::mathematical_optimization::mip

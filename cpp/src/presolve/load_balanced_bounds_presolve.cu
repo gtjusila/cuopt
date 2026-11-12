@@ -527,10 +527,13 @@ termination_criterion_t load_balanced_bounds_presolve_t<i_t, f_t>::bound_update_
 {
   termination_criterion_t criteria = termination_criterion_t::ITERATION_LIMIT;
 
+  solve_iter = 0;
   i_t iter;
   for (iter = 0; iter < settings.iteration_limit; ++iter) {
     calculate_constraint_slack_iter(handle_ptr);
-    if (!update_bounds_from_slack(handle_ptr)) {
+    const bool bounds_updated = update_bounds_from_slack(handle_ptr);
+    ++solve_iter;
+    if (!bounds_updated) {
       if (iter == 0) {
         criteria = termination_criterion_t::NO_UPDATE;
       } else {
@@ -547,7 +550,6 @@ termination_criterion_t load_balanced_bounds_presolve_t<i_t, f_t>::bound_update_
   handle_ptr->sync_stream();
   infeas_cnst_slack_set_to_nan = true;
   calculate_infeasible_redundant_constraints(handle_ptr);
-  solve_iter = iter;
 
   return criteria;
 }
