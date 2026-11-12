@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <cuopt/mathematical_optimization/mip/solver_settings.hpp>
 #include <cuopt/mathematical_optimization/optimization_problem_interface.hpp>
 
 #include <cstdint>
@@ -27,6 +28,16 @@ struct propagation_problem_t {
   std::vector<i_t> offsets, variables;
   std::vector<f_t> coefficients, row_lower, row_upper, lower, upper;
   std::vector<var_t> types;
+};
+
+// Match the load-balanced GPU defaults while keeping each numerical role separate.
+template <typename f_t>
+struct propagation_tolerances_t {
+  using solver_tolerances_t = typename mip_solver_settings_t<int, f_t>::tolerances_t;
+  f_t absolute{solver_tolerances_t{}.absolute_tolerance};
+  f_t relative{solver_tolerances_t{}.relative_tolerance};
+  f_t integrality{solver_tolerances_t{}.integrality_tolerance};
+  f_t bound_update{f_t{1000} * absolute};
 };
 
 enum class propagation_status_t { converged, infeasible, round_limit };
@@ -85,8 +96,14 @@ struct fixing_result_t {
 // Algorithm 1 of https://arxiv.org/abs/2009.07785. Tightens host bounds in place.
 template <typename i_t, typename f_t>
 propagation_result_t propagate_domains_cpu(propagation_problem_t<i_t, f_t>& problem,
-                                           int max_rounds = 1000,
-                                           f_t tolerance  = f_t{1e-9});
+                                           int max_rounds                           = 1000,
+                                           propagation_tolerances_t<f_t> tolerances = {});
+
+// Explicit scalar tolerance retains the strict reference behavior for every role.
+template <typename i_t, typename f_t>
+propagation_result_t propagate_domains_cpu(propagation_problem_t<i_t, f_t>& problem,
+                                           int max_rounds,
+                                           f_t tolerance);
 
 template <typename i_t, typename f_t>
 propagation_problem_t<i_t, f_t> copy_propagation_problem_to_host(

@@ -68,17 +68,57 @@ void expect_matching_bounds(const propagation_problem_t& actual,
 
 }  // namespace
 
+// Historical fixtures below explicitly retain their original strict tolerance.
+TEST(NaiveDomainPropagation, GpuDefaultsSeparateUpdateAndIntegerTolerances)
+{
+  propagation_problem_t original;
+  original.offsets      = {0, 1, 2};
+  original.variables    = {0, 1};
+  original.coefficients = {1, 1};
+  original.row_lower    = {5e-4, 1.0001};
+  original.row_upper    = {std::numeric_limits<double>::infinity(),
+                           std::numeric_limits<double>::infinity()};
+  original.lower        = {0, 0};
+  original.upper        = {1, 10};
+  original.types        = {opt::var_t::CONTINUOUS, opt::var_t::INTEGER};
+  auto naive            = original;
+  auto cached           = original;
+  ASSERT_EQ(propagate_domains_naive(naive).status, propagation_status_t::converged);
+  ASSERT_EQ(mip::propagate_domains_cpu(cached).status, propagation_status_t::converged);
+  // The continuous deduction is below the update threshold. Integer rounding
+  // uses 1e-5, so the second deduction is y >= 2, rather than y >= 1.
+  EXPECT_EQ(naive.lower[0], 0);
+  EXPECT_EQ(naive.lower[1], 2);
+  expect_matching_bounds(naive, cached);
+}
+
+TEST(NaiveDomainPropagation, GpuDefaultsKeepFeasibilitySeparateFromUpdateThreshold)
+{
+  propagation_problem_t original;
+  original.offsets      = {0, 1};
+  original.variables    = {0};
+  original.coefficients = {1};
+  original.row_lower    = {5e-5};
+  original.row_upper    = {std::numeric_limits<double>::infinity()};
+  original.lower        = {0};
+  original.upper        = {0};
+  original.types        = {opt::var_t::CONTINUOUS};
+  auto cached           = original;
+  EXPECT_EQ(propagate_domains_naive(original).status, propagation_status_t::infeasible);
+  EXPECT_EQ(mip::propagate_domains_cpu(cached).status, propagation_status_t::infeasible);
+}
+
 TEST(NaiveDomainPropagation, Momentum1OriginalBounds)
 {
   auto p      = load_momentum1();
   auto cached = p;
-  ASSERT_EQ(mip::propagate_domains_cpu(cached).status, propagation_status_t::converged);
-  const auto result = propagate_domains_naive(p);
+  ASSERT_EQ(mip::propagate_domains_cpu(cached, 1000, 1e-9).status, propagation_status_t::converged);
+  const auto result = propagate_domains_naive(p, -1, 1e-9);
   ASSERT_EQ(result.status, propagation_status_t::converged);
   EXPECT_EQ(result.rounds, 11);
   EXPECT_EQ(result.bound_changes, 3510);
   expect_matching_bounds(p, cached);
-  EXPECT_EQ(propagate_domains_naive(p).bound_changes, 0);
+  EXPECT_EQ(propagate_domains_naive(p, -1, 1e-9).bound_changes, 0);
 }
 
 TEST(NaiveDomainPropagation, Momentum1CapturedDecision105)
@@ -92,7 +132,7 @@ TEST(NaiveDomainPropagation, Momentum1CapturedDecision105)
   const auto input = p;
   auto expected    = input;
   apply_bound_ranges(expected, momentum1_expected);
-  const auto result = propagate_domains_naive(p);
+  const auto result = propagate_domains_naive(p, -1, 1e-9);
   ASSERT_EQ(result.status, propagation_status_t::converged);
   EXPECT_GT(result.rounds, 1);
   EXPECT_EQ(result.bound_changes, 718);
@@ -104,7 +144,7 @@ TEST(NaiveDomainPropagation, Momentum1CapturedDecision105)
   }
   EXPECT_EQ(changed_variables, 202);
   EXPECT_EQ(newly_fixed, 45);
-  EXPECT_EQ(propagate_domains_naive(p).bound_changes, 0);
+  EXPECT_EQ(propagate_domains_naive(p, -1, 1e-9).bound_changes, 0);
 }
 
 TEST(NaiveDomainPropagation, Momentum1RestartsWithOnlyExplicitDecisions)
@@ -121,9 +161,9 @@ TEST(NaiveDomainPropagation, Momentum1RestartsWithOnlyExplicitDecisions)
     ASSERT_LE(fixing.value, restart.upper[fixing.variable]);
     restart.lower[fixing.variable] = restart.upper[fixing.variable] = fixing.value;
   }
-  ASSERT_EQ(propagate_domains_naive(restart).status, propagation_status_t::converged);
+  ASSERT_EQ(propagate_domains_naive(restart, -1, 1e-9).status, propagation_status_t::converged);
   expect_matching_bounds(restart, expected);
-  EXPECT_EQ(propagate_domains_naive(restart).bound_changes, 0);
+  EXPECT_EQ(propagate_domains_naive(restart, -1, 1e-9).bound_changes, 0);
 
   // Different propagation histories may stop at different tolerant fixpoints.
   // A tighter tolerance substantially reduces the difference; do not loosen
@@ -148,16 +188,16 @@ TEST(NaiveDomainPropagation, PropagatesChainToFixpointAndCanResumeAfterLimit)
   p.lower                   = {0, 0, 0};
   p.upper                   = {1, 1, 1};
   p.types.assign(3, opt::var_t::INTEGER);
-  const auto limited = propagate_domains_naive(p, 1);
+  const auto limited = propagate_domains_naive(p, 1, 1e-9);
   EXPECT_EQ(limited.status, propagation_status_t::round_limit);
   EXPECT_EQ(p.lower, (std::vector<double>{0, 0, 1}));
-  const auto result = propagate_domains_naive(p);
+  const auto result = propagate_domains_naive(p, -1, 1e-9);
   EXPECT_EQ(result.status, propagation_status_t::converged);
   EXPECT_EQ(p.lower, (std::vector<double>{1, 1, 1}));
   EXPECT_EQ(p.lower, p.upper);
   EXPECT_EQ(result.bound_changes_per_round.back(), 0);
   EXPECT_EQ(result.activity_updates, 0);
-  EXPECT_EQ(propagate_domains_naive(p).bound_changes, 0);
+  EXPECT_EQ(propagate_domains_naive(p, -1, 1e-9).bound_changes, 0);
 }
 
 TEST(NaiveDomainPropagation, AppliesBothRowSidesAndCoefficientSigns)
@@ -174,7 +214,7 @@ TEST(NaiveDomainPropagation, AppliesBothRowSidesAndCoefficientSigns)
       p.lower        = {-10};
       p.upper        = {10};
       p.types        = {type};
-      ASSERT_EQ(propagate_domains_naive(p).status, propagation_status_t::converged);
+      ASSERT_EQ(propagate_domains_naive(p, -1, 1e-9).status, propagation_status_t::converged);
       const double low  = type == opt::var_t::INTEGER ? 1 : 0.5;
       const double high = type == opt::var_t::INTEGER ? 4 : 4.5;
       EXPECT_DOUBLE_EQ(p.lower[0], a > 0 ? low : -high);
@@ -195,12 +235,12 @@ TEST(NaiveDomainPropagation, HandlesFreeVariablesAndZeroTerms)
   p.lower                   = {-inf, 2, -inf};
   p.upper                   = {inf, 2, inf};
   p.types.assign(3, opt::var_t::CONTINUOUS);
-  ASSERT_EQ(propagate_domains_naive(p).status, propagation_status_t::converged);
+  ASSERT_EQ(propagate_domains_naive(p, -1, 1e-9).status, propagation_status_t::converged);
   EXPECT_EQ(p.lower, (std::vector<double>{5, 2, -inf}));
   EXPECT_EQ(p.upper, (std::vector<double>{5, 2, inf}));
   p.lower[0] = p.lower[1] = -inf;
   p.upper[0] = p.upper[1] = inf;
-  const auto result       = propagate_domains_naive(p);
+  const auto result       = propagate_domains_naive(p, -1, 1e-9);
   EXPECT_EQ(result.status, propagation_status_t::converged);
   EXPECT_EQ(result.bound_changes, 0);
 }
@@ -215,7 +255,7 @@ TEST(NaiveDomainPropagation, PreservesSmallResidualUnderCancellation)
   p.lower                   = {1, 0, 1};
   p.upper                   = {1, 2, 1};
   p.types.assign(3, opt::var_t::CONTINUOUS);
-  ASSERT_EQ(propagate_domains_naive(p).status, propagation_status_t::converged);
+  ASSERT_EQ(propagate_domains_naive(p, -1, 1e-9).status, propagation_status_t::converged);
   EXPECT_DOUBLE_EQ(p.lower[1], 1);
   EXPECT_DOUBLE_EQ(p.upper[1], 1);
 }
@@ -231,13 +271,13 @@ TEST(NaiveDomainPropagation, RoundsIntegerCandidatesAndReconcilesToleratedCrossi
   p.lower        = {0};
   p.upper        = {2};
   p.types        = {opt::var_t::INTEGER};
-  ASSERT_EQ(propagate_domains_naive(p).status, propagation_status_t::converged);
+  ASSERT_EQ(propagate_domains_naive(p, -1, 1e-9).status, propagation_status_t::converged);
   EXPECT_DOUBLE_EQ(p.upper[0], 1);
 
   p.types[0]  = opt::var_t::CONTINUOUS;
   p.row_lower = {1 + 5e-10};
   p.row_upper = {std::numeric_limits<double>::infinity()};
-  ASSERT_EQ(propagate_domains_naive(p).status, propagation_status_t::converged);
+  ASSERT_EQ(propagate_domains_naive(p, -1, 1e-9).status, propagation_status_t::converged);
   EXPECT_DOUBLE_EQ(p.lower[0], 1);
   EXPECT_DOUBLE_EQ(p.upper[0], 1);
 }
@@ -252,10 +292,10 @@ TEST(NaiveDomainPropagation, DetectsInfeasibleRowsAndDomains)
   p.lower                   = {0};
   p.upper                   = {1};
   p.types                   = {opt::var_t::INTEGER};
-  EXPECT_EQ(propagate_domains_naive(p).status, propagation_status_t::infeasible);
+  EXPECT_EQ(propagate_domains_naive(p, -1, 1e-9).status, propagation_status_t::infeasible);
   p.lower = {2};
   p.upper = {1};
-  EXPECT_EQ(propagate_domains_naive(p).status, propagation_status_t::infeasible);
+  EXPECT_EQ(propagate_domains_naive(p, -1, 1e-9).status, propagation_status_t::infeasible);
 
   p.offsets = {0, 0};
   p.variables.clear();
@@ -264,7 +304,7 @@ TEST(NaiveDomainPropagation, DetectsInfeasibleRowsAndDomains)
   p.upper.clear();
   p.types.clear();
   p.row_lower = p.row_upper = {1};  // An empty row cannot satisfy 0=1.
-  EXPECT_EQ(propagate_domains_naive(p).status, propagation_status_t::infeasible);
+  EXPECT_EQ(propagate_domains_naive(p, -1, 1e-9).status, propagation_status_t::infeasible);
 }
 
 TEST(NaiveDomainPropagation, PreservesEveryFeasibleSmallBinaryAssignment)
@@ -290,7 +330,7 @@ TEST(NaiveDomainPropagation, PreservesEveryFeasibleSmallBinaryAssignment)
       p.row_upper.push_back(planted + (row + 1) % 2);
     }
     const auto original = p;
-    ASSERT_EQ(propagate_domains_naive(p).status, propagation_status_t::converged);
+    ASSERT_EQ(propagate_domains_naive(p, -1, 1e-9).status, propagation_status_t::converged);
     int feasible_assignments = 0;
     for (int bits = 0; bits < (1 << variables); ++bits) {
       bool feasible = true;

@@ -123,7 +123,7 @@ TEST_F(FixAndPropagateTest, CpuPropagationWithoutFixingLeavesChainUnchanged)
 {
   auto p           = mip::copy_propagation_problem_to_host(*problem_);
   const auto lower = p.lower, upper = p.upper;
-  const auto result = propagate_domains_cpu(p);
+  const auto result = propagate_domains_cpu(p, 1000, 1e-9);
   EXPECT_EQ(result.status, propagation_status_t::converged);
   EXPECT_EQ(result.bound_changes, 0);
   EXPECT_EQ(p.lower, lower);
@@ -135,13 +135,13 @@ TEST_F(FixAndPropagateTest, CpuPropagationCompletesEitherChainFixing)
   for (double x : {0.0, 1.0}) {
     auto p     = mip::copy_propagation_problem_to_host(*problem_);
     p.lower[0] = p.upper[0] = x;
-    const auto result       = propagate_domains_cpu(p);
+    const auto result       = propagate_domains_cpu(p, 1000, 1e-9);
     ASSERT_EQ(result.status, propagation_status_t::converged);
     EXPECT_GT(result.bound_changes, 0);
     EXPECT_EQ(p.lower, (std::vector<double>{x, 1 - x, 1 - x}));
     EXPECT_EQ(p.lower, p.upper);
     EXPECT_TRUE(validate_assignment(p.lower));
-    EXPECT_EQ(propagate_domains_cpu(p).bound_changes, 0);
+    EXPECT_EQ(propagate_domains_cpu(p, 1000, 1e-9).bound_changes, 0);
   }
 }
 
@@ -156,7 +156,7 @@ TEST(CpuDomainPropagation, RevisitsEarlierRowsAfterBoundChanges)
   p.lower                   = {0, 0, 0};
   p.upper                   = {1, 1, 1};
   p.types.assign(3, opt::var_t::INTEGER);
-  const auto result = propagate_domains_cpu(p);
+  const auto result = propagate_domains_cpu(p, 1000, 1e-9);
   EXPECT_EQ(result.status, propagation_status_t::converged);
   EXPECT_GE(result.rounds, 3);
   EXPECT_EQ(p.lower, (std::vector<double>{1, 1, 1}));
@@ -177,7 +177,7 @@ TEST(CpuDomainPropagation, TightensBothSidesWithEitherCoefficientSign)
       p.lower        = {-10};
       p.upper        = {10};
       p.types        = {type};
-      ASSERT_EQ(propagate_domains_cpu(p).status, propagation_status_t::converged);
+      ASSERT_EQ(propagate_domains_cpu(p, 1000, 1e-9).status, propagation_status_t::converged);
       const double low  = type == opt::var_t::INTEGER ? 1 : 0.5;
       const double high = type == opt::var_t::INTEGER ? 4 : 4.5;
       EXPECT_DOUBLE_EQ(p.lower[0], a > 0 ? low : -high);
@@ -198,7 +198,7 @@ TEST(CpuDomainPropagation, HandlesInfiniteBoundsAndZeroCoefficients)
   p.lower                   = {-inf, 2, -inf};
   p.upper                   = {inf, 2, inf};
   p.types.assign(3, opt::var_t::CONTINUOUS);
-  ASSERT_EQ(propagate_domains_cpu(p).status, propagation_status_t::converged);
+  ASSERT_EQ(propagate_domains_cpu(p, 1000, 1e-9).status, propagation_status_t::converged);
   EXPECT_DOUBLE_EQ(p.lower[0], 5);
   EXPECT_DOUBLE_EQ(p.upper[0], 5);
   EXPECT_EQ(p.lower[2], -inf);
@@ -207,7 +207,7 @@ TEST(CpuDomainPropagation, HandlesInfiniteBoundsAndZeroCoefficients)
   // With two free nonzero variables, neither can be tightened.
   p.lower[0] = p.lower[1] = -inf;
   p.upper[0] = p.upper[1] = inf;
-  const auto result       = propagate_domains_cpu(p);
+  const auto result       = propagate_domains_cpu(p, 1000, 1e-9);
   EXPECT_EQ(result.status, propagation_status_t::converged);
   EXPECT_EQ(result.bound_changes, 0);
 }
@@ -222,11 +222,11 @@ TEST(CpuDomainPropagation, DetectsInfeasibilityIncludingEmptyRowsAndIntegerDomai
   p.lower                   = {0};
   p.upper                   = {1};
   p.types                   = {opt::var_t::INTEGER};
-  EXPECT_EQ(propagate_domains_cpu(p).status, propagation_status_t::infeasible);
+  EXPECT_EQ(propagate_domains_cpu(p, 1000, 1e-9).status, propagation_status_t::infeasible);
 
   p.lower = {2};
   p.upper = {1};
-  EXPECT_EQ(propagate_domains_cpu(p).status, propagation_status_t::infeasible);
+  EXPECT_EQ(propagate_domains_cpu(p, 1000, 1e-9).status, propagation_status_t::infeasible);
 
   p.offsets = {0, 0};
   p.variables.clear();
@@ -235,7 +235,41 @@ TEST(CpuDomainPropagation, DetectsInfeasibilityIncludingEmptyRowsAndIntegerDomai
   p.lower.clear();
   p.upper.clear();
   p.types.clear();
-  EXPECT_EQ(propagate_domains_cpu(p).status, propagation_status_t::infeasible);
+  EXPECT_EQ(propagate_domains_cpu(p, 1000, 1e-9).status, propagation_status_t::infeasible);
+}
+
+TEST(CpuDomainPropagation, CanonicalizesInitiallyNearIntegralBounds)
+{
+  propagation_problem_t p;
+  p.offsets = {0};
+  p.lower   = {5e-10, 1 + 5e-10};
+  p.upper   = {1 - 5e-10, 2 - 5e-10};
+  p.types.assign(2, opt::var_t::INTEGER);
+  EXPECT_EQ(propagate_domains_cpu(p, 1000, 1e-9).status, propagation_status_t::converged);
+  EXPECT_EQ(p.lower, (std::vector<double>{0, 1}));
+  EXPECT_EQ(p.upper, (std::vector<double>{1, 2}));
+}
+
+TEST(CpuDomainPropagation, CanonicalizesNearIntegralDeductions)
+{
+  const double infinity = std::numeric_limits<double>::infinity();
+  for (const bool upper_side : {true, false}) {
+    SCOPED_TRACE(upper_side);
+    propagation_problem_t p;
+    p.offsets      = {0, 1};
+    p.variables    = {0};
+    p.coefficients = {1};
+    p.lower        = {0};
+    p.upper        = {upper_side ? 2.0 : 1.0};
+    p.types        = {opt::var_t::INTEGER};
+    p.row_lower    = {upper_side ? -infinity : 1 + 5e-10};
+    p.row_upper    = {upper_side ? 1 - 5e-10 : infinity};
+    EXPECT_EQ(propagate_domains_cpu(p, 1000, 1e-9).status, propagation_status_t::converged);
+    EXPECT_DOUBLE_EQ(p.lower[0], upper_side ? 0 : 1);
+    EXPECT_DOUBLE_EQ(p.upper[0], 1);
+    EXPECT_LE(p.lower[0], p.upper[0]);
+    EXPECT_EQ(propagate_domains_cpu(p, 1000, 1e-9).bound_changes, 0);
+  }
 }
 
 TEST(CpuDomainPropagation, ReportsRoundLimitInsteadOfConvergence)
@@ -250,14 +284,14 @@ TEST(CpuDomainPropagation, ReportsRoundLimitInsteadOfConvergence)
   p.lower     = {0, 0};
   p.upper     = {1, 1};
   p.types.assign(2, opt::var_t::CONTINUOUS);
-  const auto result = propagate_domains_cpu(p, 1);
+  const auto result = propagate_domains_cpu(p, 1, 1e-9);
   EXPECT_EQ(result.status, propagation_status_t::round_limit);
   EXPECT_EQ(result.rounds, 1);
   EXPECT_EQ(result.rows_processed, 2);
   EXPECT_LE(result.activity_entries_scanned, 16);
   EXPECT_EQ(result.activity_updates, 4);
   EXPECT_EQ(p.upper, (std::vector<double>{0.5, 0.5}));
-  EXPECT_EQ(propagate_domains_cpu(p).status, propagation_status_t::converged);
+  EXPECT_EQ(propagate_domains_cpu(p, 1000, 1e-9).status, propagation_status_t::converged);
 }
 
 TEST(CpuDomainPropagation, ReusesActivitiesAcrossVariablesInDenseRow)
@@ -273,7 +307,7 @@ TEST(CpuDomainPropagation, ReusesActivitiesAcrossVariablesInDenseRow)
   p.types.assign(variables, opt::var_t::INTEGER);
   p.row_lower       = {-std::numeric_limits<double>::infinity()};
   p.row_upper       = {variables / 2};
-  const auto result = propagate_domains_cpu(p);
+  const auto result = propagate_domains_cpu(p, 1000, 1e-9);
   EXPECT_EQ(result.status, propagation_status_t::converged);
   EXPECT_EQ(result.bound_changes, 0);
   EXPECT_LE(result.activity_entries_scanned, 2 * variables);
@@ -290,10 +324,10 @@ TEST(CpuDomainPropagation, PreservesSmallResidualAfterLargeCancellation)
   p.upper        = {1, 2, 1};
   p.types.assign(3, opt::var_t::CONTINUOUS);
   p.row_lower = p.row_upper = {1};
-  EXPECT_EQ(propagate_domains_cpu(p).status, propagation_status_t::converged);
+  EXPECT_EQ(propagate_domains_cpu(p, 1000, 1e-9).status, propagation_status_t::converged);
   EXPECT_DOUBLE_EQ(p.lower[1], 1);
   EXPECT_DOUBLE_EQ(p.upper[1], 1);
-  EXPECT_EQ(propagate_domains_cpu(p).bound_changes, 0);
+  EXPECT_EQ(propagate_domains_cpu(p, 1000, 1e-9).bound_changes, 0);
 }
 
 TEST(CpuDomainPropagation, PreservesAllFeasibleAssignmentsOnSmallBinaryModels)
@@ -318,7 +352,7 @@ TEST(CpuDomainPropagation, PreservesAllFeasibleAssignmentsOnSmallBinaryModels)
       p.row_upper.push_back(planted_activity + (row + 1) % 2);
     }
     const auto original = p;
-    const auto result   = propagate_domains_cpu(p);
+    const auto result   = propagate_domains_cpu(p, 1000, 1e-9);
     ASSERT_EQ(result.status, propagation_status_t::converged);
     int feasible_assignments = 0;
     for (int bits = 0; bits < (1 << variables); ++bits) {
@@ -339,7 +373,7 @@ TEST(CpuDomainPropagation, PreservesAllFeasibleAssignmentsOnSmallBinaryModels)
       }
     }
     EXPECT_GT(feasible_assignments, 0);
-    EXPECT_EQ(propagate_domains_cpu(p).bound_changes, 0);
+    EXPECT_EQ(propagate_domains_cpu(p, 1000, 1e-9).bound_changes, 0);
   }
 }
 

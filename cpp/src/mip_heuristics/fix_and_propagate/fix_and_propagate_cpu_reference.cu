@@ -5,6 +5,7 @@
 
 #include "fix_and_propagate_cpu_reference.cuh"
 
+#include <cuopt/error.hpp>
 #include <cuopt/mathematical_optimization/solve.hpp>
 
 #include <mip_heuristics/mip_constants.hpp>
@@ -51,9 +52,10 @@ struct cached_activity_sum_t {
 template <typename i_t, typename f_t>
 class domain_propagator_t {
  public:
-  explicit domain_propagator_t(propagation_problem_t<i_t, f_t>& p, f_t tolerance = f_t{1e-9})
+  explicit domain_propagator_t(propagation_problem_t<i_t, f_t>& p,
+                               propagation_tolerances_t<f_t> tolerances = {})
     : p_(p),
-      tolerance_(tolerance),
+      tolerances_(tolerances),
       minimum_(p.row_lower.size()),
       maximum_(p.row_lower.size()),
       queued_round_(p.row_lower.size(), -1),
@@ -62,10 +64,10 @@ class domain_propagator_t {
   {
     for (size_t v = 0; v < p_.lower.size(); ++v) {
       if (p_.types[v] == var_t::INTEGER) {
-        p_.lower[v] = std::max(p_.lower[v], std::ceil(p_.lower[v] - tolerance_));
-        p_.upper[v] = std::min(p_.upper[v], std::floor(p_.upper[v] + tolerance_));
+        p_.lower[v] = std::ceil(p_.lower[v] - tolerances_.integrality);
+        p_.upper[v] = std::floor(p_.upper[v] + tolerances_.integrality);
       }
-      if (p_.lower[v] > p_.upper[v] + tolerance_) {
+      if (p_.lower[v] > p_.upper[v] + tolerances_.absolute) {
         infeasible_ = true;
         return;
       }
@@ -165,9 +167,11 @@ class domain_propagator_t {
       const f_t min_activity =
         minimum_[row].infinities ? -infinity() : minimum_[row].finite_value();
       const f_t max_activity = maximum_[row].infinities ? infinity() : maximum_[row].finite_value();
-      if (p_.row_lower[row] > p_.row_upper[row] + tolerance_ ||
-          min_activity > p_.row_upper[row] + tolerance_ ||
-          max_activity < p_.row_lower[row] - tolerance_) {
+      const f_t feasibility_tolerance = get_cstr_tolerance<i_t, f_t>(
+        p_.row_lower[row], p_.row_upper[row], tolerances_.absolute, tolerances_.relative);
+      if (p_.row_lower[row] > p_.row_upper[row] + feasibility_tolerance ||
+          min_activity > p_.row_upper[row] + feasibility_tolerance ||
+          max_activity < p_.row_lower[row] - feasibility_tolerance) {
         infeasible_   = true;
         result.status = propagation_status_t::infeasible;
         return finish(result);
@@ -199,16 +203,16 @@ class domain_propagator_t {
           }
         }
         if (p_.types[v] == var_t::INTEGER) {
-          lower = std::max(lower, std::ceil(lower - tolerance_));
-          upper = std::min(upper, std::floor(upper + tolerance_));
+          lower = std::ceil(lower - tolerances_.integrality);
+          upper = std::floor(upper + tolerances_.integrality);
         }
-        if (lower > upper + tolerance_) {
+        if (lower > upper + tolerances_.absolute) {
           infeasible_   = true;
           result.status = propagation_status_t::infeasible;
           return finish(result);
         }
-        const bool lower_changed = lower > p_.lower[v] + tolerance_;
-        const bool upper_changed = upper < p_.upper[v] - tolerance_;
+        const bool lower_changed = std::abs(lower - p_.lower[v]) > tolerances_.bound_update;
+        const bool upper_changed = std::abs(upper - p_.upper[v]) > tolerances_.bound_update;
         if (!lower_changed && !upper_changed) { continue; }
         const int changes = lower_changed + upper_changed;
         result.bound_changes += changes;
@@ -333,7 +337,7 @@ class domain_propagator_t {
     f_t lower, upper;
   };
   std::vector<bound_change_t> trail_;
-  f_t tolerance_;
+  propagation_tolerances_t<f_t> tolerances_;
   std::vector<cached_activity_sum_t<f_t>> minimum_, maximum_;
   std::vector<int> queued_round_, entry_rows_, column_offsets_, incident_entries_;
   std::priority_queue<std::pair<int, int>,
@@ -354,10 +358,25 @@ class domain_propagator_t {
 template <typename i_t, typename f_t>
 propagation_result_t propagate_domains_cpu(propagation_problem_t<i_t, f_t>& p,
                                            int max_rounds,
+                                           propagation_tolerances_t<f_t> tolerances)
+{
+  cuopt_expects(std::isfinite(tolerances.absolute) && tolerances.absolute >= 0 &&
+                  std::isfinite(tolerances.relative) && tolerances.relative >= 0 &&
+                  std::isfinite(tolerances.integrality) && tolerances.integrality >= 0 &&
+                  std::isfinite(tolerances.bound_update) && tolerances.bound_update >= 0,
+                error_type_t::ValidationError,
+                "Invalid propagation tolerance");
+  domain_propagator_t<i_t, f_t> propagator(p, tolerances);
+  return propagator.propagate(max_rounds);
+}
+
+template <typename i_t, typename f_t>
+propagation_result_t propagate_domains_cpu(propagation_problem_t<i_t, f_t>& p,
+                                           int max_rounds,
                                            f_t tolerance)
 {
-  domain_propagator_t<i_t, f_t> propagator(p, tolerance);
-  return propagator.propagate(max_rounds);
+  return propagate_domains_cpu(
+    p, max_rounds, propagation_tolerances_t<f_t>{tolerance, f_t{0}, tolerance, tolerance});
 }
 
 template <typename i_t, typename f_t>
@@ -593,6 +612,9 @@ fixing_result_t fix_and_propagate_cpu_reference(mip_solver_context_t<i_t, f_t>& 
 #if MIP_INSTANTIATE_FLOAT
 template propagation_result_t propagate_domains_cpu<int, float>(propagation_problem_t<int, float>&,
                                                                 int,
+                                                                propagation_tolerances_t<float>);
+template propagation_result_t propagate_domains_cpu<int, float>(propagation_problem_t<int, float>&,
+                                                                int,
                                                                 float);
 template propagation_problem_t<int, float> copy_propagation_problem_to_host<int, float>(
   const problem_t<int, float>&);
@@ -601,6 +623,8 @@ template fixing_result_t fix_and_propagate_cpu_reference<int, float>(
 #endif
 
 #if MIP_INSTANTIATE_DOUBLE
+template propagation_result_t propagate_domains_cpu<int, double>(
+  propagation_problem_t<int, double>&, int, propagation_tolerances_t<double>);
 template propagation_result_t propagate_domains_cpu<int, double>(
   propagation_problem_t<int, double>&, int, double);
 template propagation_problem_t<int, double> copy_propagation_problem_to_host<int, double>(
