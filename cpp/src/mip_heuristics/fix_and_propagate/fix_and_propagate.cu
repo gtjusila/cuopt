@@ -17,11 +17,8 @@
 namespace cuopt::mathematical_optimization::mip {
 
 template <typename i_t, typename f_t>
-fix_and_propagate_t<i_t, f_t>::fix_and_propagate_t(problem_t<i_t, f_t>& problem,
-                                                   mip_solver_context_t<i_t, f_t>& context)
-  : problem(&problem),
-    context_(context),
-    d_bounds_(2 * problem.n_variables, problem.handle_ptr->get_stream())
+fix_and_propagate_t<i_t, f_t>::fix_and_propagate_t(problem_t<i_t, f_t>& problem)
+  : problem(&problem), d_bounds_(2 * problem.n_variables, problem.handle_ptr->get_stream())
 {
   RAFT_CUDA_TRY(cudaGetDevice(&device_id_));
 }
@@ -50,7 +47,7 @@ void fix_and_propagate_t<i_t, f_t>::run()
 {
   raft::device_setter guard(device_id_);
   load_balanced_problem_t<i_t, f_t> lb_problem(*problem);
-  load_balanced_bounds_presolve_t<i_t, f_t> propagation(lb_problem, context_);
+  load_balanced_bounds_presolve_t<i_t, f_t> propagation(lb_problem);
   const auto termination = propagation.solve();
   raft::copy(d_bounds_.data(),
              propagation.vars_bnd.data(),

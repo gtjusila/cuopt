@@ -44,10 +44,7 @@ namespace cuopt::mathematical_optimization::mip {
 
 template <typename i_t, typename f_t>
 load_balanced_bounds_presolve_t<i_t, f_t>::load_balanced_bounds_presolve_t(
-  const load_balanced_problem_t<i_t, f_t>& problem_,
-  mip_solver_context_t<i_t, f_t>& context_,
-  settings_t in_settings,
-  i_t max_stream_count_)
+  const load_balanced_problem_t<i_t, f_t>& problem_, settings_t in_settings, i_t max_stream_count_)
   : streams(max_stream_count_),
     pb(&problem_),
     bounds_changed(problem_.handle_ptr->get_stream()),
@@ -73,8 +70,7 @@ load_balanced_bounds_presolve_t<i_t, f_t>::load_balanced_bounds_presolve_t(
     warp_cnst_offsets(0, problem_.handle_ptr->get_stream()),
     warp_cnst_id_offsets(0, problem_.handle_ptr->get_stream()),
     warp_vars_offsets(0, problem_.handle_ptr->get_stream()),
-    warp_vars_id_offsets(0, problem_.handle_ptr->get_stream()),
-    context(context_)
+    warp_vars_id_offsets(0, problem_.handle_ptr->get_stream())
 {
   setup(problem_);
 }

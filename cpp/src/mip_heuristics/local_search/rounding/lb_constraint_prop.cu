@@ -24,7 +24,7 @@ template <typename i_t, typename f_t>
 lb_constraint_prop_t<i_t, f_t>::lb_constraint_prop_t(mip_solver_context_t<i_t, f_t>& context_)
   : context(context_),
     temp_problem(*context.problem_ptr),
-    bounds_update(temp_problem, context),
+    bounds_update(temp_problem),
     bounds_repair(
       context.problem_ptr->handle_ptr,
       mip_derive_seed(context.base_seed, mip_rng_component_id_t::lb_constraint_prop, 1)),

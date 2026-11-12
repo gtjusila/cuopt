@@ -13,7 +13,6 @@
 #include <mip_heuristics/problem/load_balanced_problem.cuh>
 #include <mip_heuristics/problem/problem.cuh>
 #include <mip_heuristics/solution/solution.cuh>
-#include <mip_heuristics/solver_context.cuh>
 #include <mip_heuristics/utils.cuh>
 
 #include <utilities/timer.hpp>
@@ -146,7 +145,6 @@ class load_balanced_bounds_presolve_t {
   };
 
   load_balanced_bounds_presolve_t(const load_balanced_problem_t<i_t, f_t>& problem,
-                                  mip_solver_context_t<i_t, f_t>& context,
                                   settings_t settings   = settings_t{},
                                   i_t max_stream_count_ = 32);
   ~load_balanced_bounds_presolve_t();
@@ -258,7 +256,6 @@ class load_balanced_bounds_presolve_t {
   std::vector<f_t> host_bounds;
   i_t infeas_constraints_count      = 0;
   bool infeas_cnst_slack_set_to_nan = false;
-  mip_solver_context_t<i_t, f_t>& context;
   lb_probing_cache_t<i_t, f_t> probing_cache;
   i_t solve_iter;
 };

@@ -267,7 +267,7 @@ mip_solution_t<i_t, f_t> run_mip_solver(
 
 #ifdef FIX_PROPAGATE_TEST
     CUOPT_LOG_INFO("Starting FIX_AND_PROPAGATE elapsed time %.3f s \n", timer.elapsed_time());
-    mip::fix_and_propagate_t<i_t, f_t> fp_solver(scaled_problem, solver.context);
+    mip::fix_and_propagate_t<i_t, f_t> fp_solver(scaled_problem);
     fp_solver.start();
     fp_solver.stop();
 

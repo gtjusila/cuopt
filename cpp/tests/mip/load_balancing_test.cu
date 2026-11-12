@@ -132,7 +132,7 @@ void test_multi_probe(std::string path)
   mip::mip_scaling_strategy_t<int, double> scaling(problem);
   mip::mip_solver_t<int, double> solver(problem, default_settings, scaling, cuopt::timer_t(0));
   mip::load_balanced_problem_t<int, double> lb_problem(problem);
-  mip::load_balanced_bounds_presolve_t<int, double> lb_prs(lb_problem, solver.context);
+  mip::load_balanced_bounds_presolve_t<int, double> lb_prs(lb_problem);
 
   mip::bound_presolve_t<int, double> bnd_prb(solver.context);
 
