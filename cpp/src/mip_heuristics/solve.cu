@@ -12,6 +12,7 @@
 #include <linear_algebra/sort_csr.cuh>
 #include <mip_heuristics/feasibility_jump/early_cpufj.cuh>
 #include <mip_heuristics/feasibility_jump/early_gpufj.cuh>
+#include <mip_heuristics/fix_and_propagate/fix_and_propagate.cuh>
 #include <mip_heuristics/lns/thread_budget.hpp>
 #include <mip_heuristics/mip_constants.hpp>
 #include <mip_heuristics/mip_scaling_strategy.cuh>
@@ -218,7 +219,11 @@ mip_solution_t<i_t, f_t> run_mip_solver(
     scaled_problem.preprocess_problem();
     scaled_problem.related_vars_time_limit = settings.heuristic_params.related_vars_time_limit;
     const i_t n_vars_before                = scaled_problem.n_variables;
+#ifdef FIX_PROPAGATE_TEST
+    mip::trivial_presolve(scaled_problem, /*remap_cache_ids=*/true, /*compute_related_vars=*/false);
+#else
     mip::trivial_presolve(scaled_problem, /*remap_cache_ids=*/true);
+#endif
 
 #ifdef DETECT_SYMMETRY_BEFORE_PRESOLVE
     // Trivial presolve may remove unused variables and renumber the remaining ones.
@@ -259,6 +264,27 @@ mip_solution_t<i_t, f_t> run_mip_solver(
         solver.context.problem_ptr->get_solver_obj_from_user_obj(initial_upper_bound));
     }
     solver.context.symmetry = std::move(symmetry);
+
+#ifdef FIX_PROPAGATE_TEST
+    CUOPT_LOG_INFO("Starting FIX_AND_PROPAGATE elapsed time %.3f s \n", timer.elapsed_time());
+    mip::fix_and_propagate_t<i_t, f_t> fp_solver(scaled_problem, solver.context);
+    fp_solver.start();
+    fp_solver.stop();
+
+    CUOPT_LOG_INFO("Ending FIX_AND_PROPAGATE elapsed time %.3f s \n", timer.elapsed_time());
+#endif
+
+#ifdef FIX_PROPAGATE_TEST
+    // Always exit in our test
+    if (true) {
+      CUOPT_LOG_INFO("Fix and Propagate testing mode");
+      mip::solution_t<i_t, f_t> sol(problem);
+      auto stats                 = solver.get_solver_stats();
+      stats.total_solve_time     = timer.elapsed_time();
+      sol.post_process_completed = true;
+      return sol.get_solution(false, stats, false);
+    }
+#endif
     if (timer.check_time_limit()) {
       CUOPT_LOG_INFO("Time limit reached before main solve");
       mip::solution_t<i_t, f_t> sol(problem);
@@ -496,7 +522,11 @@ mip_solution_t<i_t, f_t> solve_mip_helper(
     }
 #endif
 
-    const bool run_presolve   = settings.presolver != presolver_t::None;
+#ifdef FIX_PROPAGATE_TEST
+    const bool run_presolve = false;
+#else
+    const bool run_presolve = settings.presolver != presolver_t::None;
+#endif
     const auto& mip_callbacks = settings.get_mip_callbacks();
     const bool has_set_solution_callback =
       std::any_of(mip_callbacks.begin(), mip_callbacks.end(), [](auto* callback) {
@@ -540,6 +570,9 @@ mip_solution_t<i_t, f_t> solve_mip_helper(
     bool run_early_fj = run_presolve && settings.determinism_mode != CUOPT_MODE_DETERMINISTIC &&
                         op_problem.get_problem_category() != problem_category_t::LP &&
                         op_problem.get_n_constraints() > 0;
+#ifdef FIX_PROPAGATE_TEST
+    run_early_fj = false;
+#endif
     const f_t objective_sense = op_problem.get_sense() ? f_t{-1} : f_t{1};
     f_t no_bound              = objective_sense > f_t{0} ? (f_t)-1e20 : (f_t)1e20;
 
@@ -1025,6 +1058,7 @@ mip_solution_t<i_t, f_t> solve_mip(optimization_problem_t<i_t, f_t>& op_problem,
   std::shared_ptr<mip::early_cpufj_t<i_t, f_t>> pre_solve_heuristics;
   // Semi-continuous variables are only reformulated once solve_mip_helper is under way, so the
   // probe would search a relaxation that admits 0 < x < L and report it as an incumbent.
+#ifndef FIX_PROPAGATE_TEST
   if (settings_const.determinism_mode != CUOPT_MODE_DETERMINISTIC &&
       op_problem.get_problem_category() != problem_category_t::LP &&
       op_problem.get_n_constraints() > 0 && !op_problem.has_semi_continuous_variables()) {
@@ -1054,6 +1088,7 @@ mip_solution_t<i_t, f_t> solve_mip(optimization_problem_t<i_t, f_t>& op_problem,
       mip::derive_seed(settings_const.seed, mip::rng_id_t::early_cpufj));
     pre_solve_heuristics->start(1, /*low_latency=*/true);
   }
+#endif
   cuopt::scope_guard release_probe([&pre_solve_heuristics] {
     if (pre_solve_heuristics) { pre_solve_heuristics->stop(); }
   });
