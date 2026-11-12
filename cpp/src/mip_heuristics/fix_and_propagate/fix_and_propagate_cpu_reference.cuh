@@ -1,0 +1,103 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#pragma once
+
+#include <cuopt/mathematical_optimization/optimization_problem_interface.hpp>
+
+#include <cstdint>
+#include <vector>
+
+namespace cuopt::mathematical_optimization::mip {
+
+template <typename i_t, typename f_t>
+struct mip_solver_context_t;
+
+template <typename i_t, typename f_t>
+class problem_t;
+
+template <typename i_t, typename f_t>
+class solution_t;
+
+// Host CSR model: row_lower <= A * x <= row_upper, lower <= x <= upper.
+template <typename i_t, typename f_t>
+struct propagation_problem_t {
+  std::vector<i_t> offsets, variables;
+  std::vector<f_t> coefficients, row_lower, row_upper, lower, upper;
+  std::vector<var_t> types;
+};
+
+enum class propagation_status_t { converged, infeasible, round_limit };
+
+struct propagation_result_t {
+  propagation_status_t status;
+  int rounds{0};
+  int bound_changes{0};
+  // Accepted lower/upper bound updates, including a final zero-update round.
+  std::vector<int> bound_changes_per_round;
+  std::int64_t rows_processed{0};
+  // CSR entries scanned when initializing/rebuilding activities or residual fallbacks.
+  std::int64_t activity_entries_scanned{0};
+  // Changed variable contributions applied to cached row activities.
+  std::int64_t activity_updates{0};
+};
+
+enum class fixing_status_t {
+  solution_found,
+  search_exhausted,
+  backtrack_limit,
+  infeasible,
+  round_limit,
+  unfixed_integer,
+  completion_failed,
+  interrupted
+};
+
+struct fixing_settings_t {
+  int max_backtracks{32};
+};
+
+struct fixing_pass_t {
+  int pinned_variable{-1};
+  double pinned_value{0};
+  int decisions{0};
+  // Trail-based backtracking preserves ancestors without replaying decisions.
+  int replayed_decisions{0};
+  int depth{0};
+  propagation_result_t propagation{propagation_status_t::converged};
+  bool leaf{false};
+  int unfixed_integers{0};
+  bool completed{false};
+  double objective{0};
+  double propagation_seconds{0};
+  double lp_seconds{0};
+};
+
+struct fixing_result_t {
+  fixing_status_t status{fixing_status_t::search_exhausted};
+  int leaves{0};
+  int backtracks{0};
+  std::vector<fixing_pass_t> passes;
+};
+
+// Algorithm 1 of https://arxiv.org/abs/2009.07785. Tightens host bounds in place.
+template <typename i_t, typename f_t>
+propagation_result_t propagate_domains_cpu(propagation_problem_t<i_t, f_t>& problem,
+                                           int max_rounds = 1000,
+                                           f_t tolerance  = f_t{1e-9});
+
+template <typename i_t, typename f_t>
+propagation_problem_t<i_t, f_t> copy_propagation_problem_to_host(
+  const problem_t<i_t, f_t>& problem);
+
+// Binary DFS stopping at the first feasible LP completion.
+// Propagate after every decision and complete continuous variables at leaves.
+// Backtracking undoes the discarded bound-change suffix to a propagated parent.
+template <typename i_t, typename f_t>
+fixing_result_t fix_and_propagate_cpu_reference(mip_solver_context_t<i_t, f_t>& context,
+                                                solution_t<i_t, f_t>& solution,
+                                                const fixing_settings_t& settings = {});
+
+}  // namespace cuopt::mathematical_optimization::mip

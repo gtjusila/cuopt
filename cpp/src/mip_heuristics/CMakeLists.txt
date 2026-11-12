@@ -54,6 +54,7 @@ set(MIP_NON_LP_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/feasibility_jump/fj_cpu_binary_kernels.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/feasibility_jump/early_cpufj.cu
   ${CMAKE_CURRENT_SOURCE_DIR}/feasibility_jump/early_gpufj.cu
+  ${CMAKE_CURRENT_SOURCE_DIR}/fix_and_propagate/fix_and_propagate_cpu_reference.cu
   ${CMAKE_CURRENT_SOURCE_DIR}/structural/early_structural.cu
   ${CMAKE_CURRENT_SOURCE_DIR}/structural/arc_flow.cu)
 

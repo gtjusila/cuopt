@@ -81,6 +81,7 @@ datasets/quadratic_programming/qplib/
 !datasets/solomon/In/r107.txt
 !datasets/mip/
 !datasets/mip/swath1.mps
+!datasets/mip/fix_and_propagate.mps
 
 # conda env (recommended name)
 .cuopt_env

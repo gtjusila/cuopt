@@ -21,6 +21,7 @@ ConfigureTest(NUMOPT_INTERNAL_TEST
     ${CUOPT_TEST_DIR}/linear_programming/unit_tests/presolve_test.cu
     ${CUOPT_TEST_DIR}/linear_programming/parser_test.cpp
     # mip
+    ${CUOPT_TEST_DIR}/mip/fix_and_propagate_test.cu
     ${CUOPT_TEST_DIR}/mip/lns_test.cu
     ${CUOPT_TEST_DIR}/mip/miplib_test.cu
     ${CUOPT_TEST_DIR}/mip/mip_node_test.cpp
