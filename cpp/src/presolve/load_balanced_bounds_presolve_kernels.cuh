@@ -23,7 +23,12 @@ __device__ __forceinline__ void detect_range_sub_warp(i_t* id_warp_beg,
 {
   i_t warp_id = (blockDim.x * blockIdx.x + threadIdx.x) / raft::WarpSize;
   i_t lane_id = threadIdx.x & 31;
-  bool pred   = false;
+  // The final block can contain padding warps beyond the last bin boundary.
+  if (warp_id >= warp_offsets[warp_offsets.size() - 1]) {
+    *threads_per_item = 0;
+    return;
+  }
+  bool pred = false;
   if (lane_id < warp_offsets.size()) { pred = (warp_id >= warp_offsets[lane_id]); }
   unsigned int m  = __ballot_sync(0xffffffff, pred);
   i_t seg         = 31 - __clz(m);
