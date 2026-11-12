@@ -156,7 +156,7 @@ void calc_activity_heavy_cnst(managed_stream_pool& streams,
     if (!dry_run) {
       auto heavy_cnst_beg_id = get_id_offset(cnst_bin_offsets, heavy_degree_cutoff);
       lb_calc_act_heavy_kernel<i_t, f_t, f_t2, block_dim>
-        <<<num_blocks_heavy_cnst, block_dim, 0, heavy_cnst_stream>>>(
+        <<<num_blocks_heavy_cnst, block_dim, 0, heavy_cnst_stream.get()>>>(
           heavy_cnst_beg_id,
           make_span(heavy_cnst_vertex_ids),
           make_span(heavy_cnst_pseudo_block_ids),
@@ -167,12 +167,12 @@ void calc_activity_heavy_cnst(managed_stream_pool& streams,
       auto num_heavy_cnst = cnst_bin_offsets.back() - heavy_cnst_beg_id;
       if (erase_inf_cnst) {
         finalize_calc_act_kernel<true, i_t, f_t, f_t2>
-          <<<num_heavy_cnst, 32, 0, heavy_cnst_stream>>>(
+          <<<num_heavy_cnst, 32, 0, heavy_cnst_stream.get()>>>(
             heavy_cnst_beg_id, make_span(heavy_cnst_block_segments), tmp_cnst_act, view);
         RAFT_CHECK_CUDA(heavy_cnst_stream.get());
       } else {
         finalize_calc_act_kernel<false, i_t, f_t, f_t2>
-          <<<num_heavy_cnst, 32, 0, heavy_cnst_stream>>>(
+          <<<num_heavy_cnst, 32, 0, heavy_cnst_stream.get()>>>(
             heavy_cnst_beg_id, make_span(heavy_cnst_block_segments), tmp_cnst_act, view);
         RAFT_CHECK_CUDA(heavy_cnst_stream.get());
       }
@@ -199,11 +199,11 @@ void calc_activity_per_block(managed_stream_pool& streams,
     if (!dry_run) {
       if (erase_inf_cnst) {
         lb_calc_act_block_kernel<true, i_t, f_t, f_t2, block_dim>
-          <<<block_count, block_dim, 0, block_stream>>>(cnst_id_beg, view);
+          <<<block_count, block_dim, 0, block_stream.get()>>>(cnst_id_beg, view);
         RAFT_CHECK_CUDA(block_stream.get());
       } else {
         lb_calc_act_block_kernel<false, i_t, f_t, f_t2, block_dim>
-          <<<block_count, block_dim, 0, block_stream>>>(cnst_id_beg, view);
+          <<<block_count, block_dim, 0, block_stream.get()>>>(cnst_id_beg, view);
         RAFT_CHECK_CUDA(block_stream.get());
       }
     }
@@ -260,11 +260,11 @@ void calc_activity_sub_warp(managed_stream_pool& streams,
     if (!dry_run) {
       if (erase_inf_cnst) {
         lb_calc_act_sub_warp_kernel<true, i_t, f_t, f_t2, block_dim, threads_per_constraint>
-          <<<block_count, block_dim, 0, sub_warp_thread>>>(cnst_id_beg, cnst_id_end, view);
+          <<<block_count, block_dim, 0, sub_warp_thread.get()>>>(cnst_id_beg, cnst_id_end, view);
         RAFT_CHECK_CUDA(sub_warp_thread.get());
       } else {
         lb_calc_act_sub_warp_kernel<false, i_t, f_t, f_t2, block_dim, threads_per_constraint>
-          <<<block_count, block_dim, 0, sub_warp_thread>>>(cnst_id_beg, cnst_id_end, view);
+          <<<block_count, block_dim, 0, sub_warp_thread.get()>>>(cnst_id_beg, cnst_id_end, view);
         RAFT_CHECK_CUDA(sub_warp_thread.get());
       }
     }
@@ -304,12 +304,12 @@ void calc_activity_sub_warp(managed_stream_pool& streams,
     if (!dry_run) {
       if (erase_inf_cnst) {
         lb_calc_act_sub_warp_kernel<true, i_t, f_t, f_t2, block_dim>
-          <<<block_count, block_dim, 0, sub_warp_stream>>>(
+          <<<block_count, block_dim, 0, sub_warp_stream.get()>>>(
             view, make_span(warp_cnst_offsets), make_span(warp_cnst_id_offsets));
         RAFT_CHECK_CUDA(sub_warp_stream.get());
       } else {
         lb_calc_act_sub_warp_kernel<false, i_t, f_t, f_t2, block_dim>
-          <<<block_count, block_dim, 0, sub_warp_stream>>>(
+          <<<block_count, block_dim, 0, sub_warp_stream.get()>>>(
             view, make_span(warp_cnst_offsets), make_span(warp_cnst_id_offsets));
         RAFT_CHECK_CUDA(sub_warp_stream.get());
       }
@@ -709,7 +709,7 @@ void upd_bounds_heavy_vars(managed_stream_pool& streams,
     if (!dry_run) {
       auto heavy_vars_beg_id = get_id_offset(vars_bin_offsets, heavy_degree_cutoff);
       lb_upd_bnd_heavy_kernel<i_t, f_t, f_t2, block_dim>
-        <<<num_blocks_heavy_vars, block_dim, 0, heavy_vars_stream>>>(
+        <<<num_blocks_heavy_vars, block_dim, 0, heavy_vars_stream.get()>>>(
           heavy_vars_beg_id,
           make_span(heavy_vars_vertex_ids),
           make_span(heavy_vars_pseudo_block_ids),
@@ -717,7 +717,7 @@ void upd_bounds_heavy_vars(managed_stream_pool& streams,
           view,
           tmp_vars_bnd);
       auto num_heavy_vars = vars_bin_offsets.back() - heavy_vars_beg_id;
-      finalize_upd_bnd_kernel<i_t, f_t, f_t2><<<num_heavy_vars, 32, 0, heavy_vars_stream>>>(
+      finalize_upd_bnd_kernel<i_t, f_t, f_t2><<<num_heavy_vars, 32, 0, heavy_vars_stream.get()>>>(
         heavy_vars_beg_id, make_span(heavy_vars_block_segments), tmp_vars_bnd, view);
     }
   }
@@ -740,7 +740,7 @@ void upd_bounds_per_block(managed_stream_pool& streams,
     auto block_stream = streams.get_stream();
     if (!dry_run) {
       lb_upd_bnd_block_kernel<i_t, f_t, f_t2, block_dim>
-        <<<block_count, block_dim, 0, block_stream>>>(vars_id_beg, view);
+        <<<block_count, block_dim, 0, block_stream.get()>>>(vars_id_beg, view);
     }
   }
 }
@@ -787,7 +787,7 @@ void upd_bounds_sub_warp(managed_stream_pool& streams,
     auto sub_warp_stream = streams.get_stream();
     if (!dry_run) {
       lb_upd_bnd_sub_warp_kernel<i_t, f_t, f_t2, block_dim, threads_per_variable>
-        <<<block_count, block_dim, 0, sub_warp_stream>>>(vars_id_beg, vars_id_end, view);
+        <<<block_count, block_dim, 0, sub_warp_stream.get()>>>(vars_id_beg, vars_id_end, view);
     }
   }
 }
@@ -807,7 +807,7 @@ void upd_bounds_sub_warp(managed_stream_pool& streams,
     auto sub_warp_stream = streams.get_stream();
     if (!dry_run) {
       lb_upd_bnd_sub_warp_kernel<i_t, f_t, f_t2, block_dim>
-        <<<block_count, block_dim, 0, sub_warp_stream>>>(
+        <<<block_count, block_dim, 0, sub_warp_stream.get()>>>(
           view, make_span(warp_vars_offsets), make_span(warp_vars_id_offsets));
     }
   }

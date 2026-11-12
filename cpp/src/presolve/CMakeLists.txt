@@ -17,6 +17,7 @@ set(PRESOLVE_LP_NECESSARY_FILES
 set(PRESOLVE_NON_LP_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/block_bve.cu
   ${CMAKE_CURRENT_SOURCE_DIR}/bounds_presolve.cu
+  ${CMAKE_CURRENT_SOURCE_DIR}/load_balanced_bounds_presolve.cu
   ${CMAKE_CURRENT_SOURCE_DIR}/bounds_update_data.cu
   ${CMAKE_CURRENT_SOURCE_DIR}/semi_continuous.cu
   ${CMAKE_CURRENT_SOURCE_DIR}/conditional_bound_strengthening.cu
