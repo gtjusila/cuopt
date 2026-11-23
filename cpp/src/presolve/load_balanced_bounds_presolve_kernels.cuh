@@ -146,13 +146,15 @@ __global__ void finalize_calc_act_kernel(i_t heavy_cnst_beg_id,
   }
 }
 
+// __launch_bounds__ caps register use so the kernel can launch with BDIM threads in debug builds.
 template <bool erase_inf_cnst,
           typename i_t,
           typename f_t,
           typename f_t2,
           i_t BDIM,
           typename activity_view_t>
-__global__ void lb_calc_act_block_kernel(i_t id_range_beg, activity_view_t view)
+__global__ __launch_bounds__(BDIM) void lb_calc_act_block_kernel(i_t id_range_beg,
+                                                                 activity_view_t view)
 
 {
   i_t idx                  = id_range_beg + blockIdx.x;
@@ -426,13 +428,15 @@ inline __device__ void write_updated_bounds(
   if (lb_updated || ub_updated) { atomicAdd(view.bounds_changed, 1); }
 }
 
+// __launch_bounds__ caps register use so the kernel can launch with BDIM threads in debug builds.
 template <typename i_t, typename f_t, typename f_t2, i_t BDIM, typename bounds_update_view_t>
-__global__ void lb_upd_bnd_heavy_kernel(i_t id_range_beg,
-                                        raft::device_span<const i_t> ids,
-                                        raft::device_span<const i_t> pseudo_block_ids,
-                                        i_t work_per_block,
-                                        bounds_update_view_t view,
-                                        raft::device_span<f_t2> tmp_bnd)
+__global__ __launch_bounds__(BDIM) void lb_upd_bnd_heavy_kernel(
+  i_t id_range_beg,
+  raft::device_span<const i_t> ids,
+  raft::device_span<const i_t> pseudo_block_ids,
+  i_t work_per_block,
+  bounds_update_view_t view,
+  raft::device_span<f_t2> tmp_bnd)
 {
   auto idx             = ids[blockIdx.x] + id_range_beg;
   auto pseudo_block_id = pseudo_block_ids[blockIdx.x];
