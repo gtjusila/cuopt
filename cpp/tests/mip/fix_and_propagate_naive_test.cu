@@ -16,15 +16,19 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <iterator>
 #include <limits>
+#include <numeric>
+#include <random>
 #include <vector>
 
 namespace cuopt::fix_and_propagate::test {
-namespace opt               = cuopt::mathematical_optimization;
-namespace mip               = opt::mip;
-using propagation_problem_t = mip::propagation_problem_t<int, double>;
+namespace opt                  = cuopt::mathematical_optimization;
+namespace mip                  = opt::mip;
+using propagation_problem_t    = mip::propagation_problem_t<int, double>;
+using propagation_tolerances_t = mip::propagation_tolerances_t<double>;
 using mip::propagate_domains_naive;
 using mip::propagation_status_t;
 
@@ -59,10 +63,10 @@ void expect_matching_bounds(const propagation_problem_t& actual,
   ASSERT_EQ(actual.lower.size(), expected.lower.size());
   for (std::size_t v = 0; v < actual.lower.size(); ++v) {
     SCOPED_TRACE(v);
-    // Tighter than the propagation acceptance tolerance; do not hide the
-    // larger continuous-bound differences observed in the restart experiment.
-    EXPECT_NEAR(actual.lower[v], expected.lower[v], 1e-10);
-    EXPECT_NEAR(actual.upper[v], expected.upper[v], 1e-10);
+    // Convergence is not an exact fixpoint: on long continuous chains, Jacobi rounds
+    // stop at a different point than the fixtures' immediate-update order.
+    EXPECT_NEAR(actual.lower[v], expected.lower[v], 1e-7);
+    EXPECT_NEAR(actual.upper[v], expected.upper[v], 1e-7);
   }
 }
 
@@ -83,7 +87,8 @@ TEST(NaiveDomainPropagation, GpuDefaultsSeparateUpdateAndIntegerTolerances)
   original.types        = {opt::var_t::CONTINUOUS, opt::var_t::INTEGER};
   auto naive            = original;
   auto cached           = original;
-  ASSERT_EQ(propagate_domains_naive(naive).status, propagation_status_t::converged);
+  ASSERT_EQ(propagate_domains_naive(naive, -1, propagation_tolerances_t{}).status,
+            propagation_status_t::converged);
   ASSERT_EQ(mip::propagate_domains_cpu(cached).status, propagation_status_t::converged);
   // The continuous deduction is below the update threshold. Integer rounding
   // uses 1e-5, so the second deduction is y >= 2, rather than y >= 1.
@@ -104,7 +109,8 @@ TEST(NaiveDomainPropagation, GpuDefaultsKeepFeasibilitySeparateFromUpdateThresho
   original.upper        = {0};
   original.types        = {opt::var_t::CONTINUOUS};
   auto cached           = original;
-  EXPECT_EQ(propagate_domains_naive(original).status, propagation_status_t::infeasible);
+  EXPECT_EQ(propagate_domains_naive(original, -1, propagation_tolerances_t{}).status,
+            propagation_status_t::infeasible);
   EXPECT_EQ(mip::propagate_domains_cpu(cached).status, propagation_status_t::infeasible);
 }
 
@@ -115,8 +121,8 @@ TEST(NaiveDomainPropagation, Momentum1OriginalBounds)
   ASSERT_EQ(mip::propagate_domains_cpu(cached, 1000, 1e-9).status, propagation_status_t::converged);
   const auto result = propagate_domains_naive(p, -1, 1e-9);
   ASSERT_EQ(result.status, propagation_status_t::converged);
-  EXPECT_EQ(result.rounds, 11);
-  EXPECT_EQ(result.bound_changes, 3510);
+  EXPECT_EQ(result.rounds, 21);
+  EXPECT_EQ(result.bound_changes, 2650);
   expect_matching_bounds(p, cached);
   EXPECT_EQ(propagate_domains_naive(p, -1, 1e-9).bound_changes, 0);
 }
@@ -135,7 +141,7 @@ TEST(NaiveDomainPropagation, Momentum1CapturedDecision105)
   const auto result = propagate_domains_naive(p, -1, 1e-9);
   ASSERT_EQ(result.status, propagation_status_t::converged);
   EXPECT_GT(result.rounds, 1);
-  EXPECT_EQ(result.bound_changes, 718);
+  EXPECT_EQ(result.bound_changes, 714);
   expect_matching_bounds(p, expected);
   int changed_variables = 0, newly_fixed = 0;
   for (std::size_t v = 0; v < p.lower.size(); ++v) {
@@ -245,6 +251,29 @@ TEST(NaiveDomainPropagation, HandlesFreeVariablesAndZeroTerms)
   EXPECT_EQ(result.bound_changes, 0);
 }
 
+TEST(NaiveDomainPropagation, UsesSingleInfiniteContributionOnlyForItsOwner)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  // Row 0: x1 + x2 + x3 >= 1 with x1, x2 in [0, 1] and x3 free. alpha_max has one
+  // infinite term, owned by x3, so only x3 is tightened: x3 >= 1 - (1 + 1) = -1.
+  // Row 1: w - y <= 3 with w in [5, 6] and y in [0, inf). alpha_min has one infinite
+  // term, -y at u_y = inf, so (4b) gives y >= (3 - 5) / -1 = 2; w is not tightened.
+  propagation_problem_t p;
+  p.offsets      = {0, 3, 5};
+  p.variables    = {0, 1, 2, 3, 4};
+  p.coefficients = {1, 1, 1, 1, -1};
+  p.row_lower    = {1, -inf};
+  p.row_upper    = {inf, 3};
+  p.lower        = {0, 0, -inf, 5, 0};
+  p.upper        = {1, 1, inf, 6, inf};
+  p.types.assign(5, opt::var_t::CONTINUOUS);
+  const auto result = propagate_domains_naive(p, -1, 1e-9);
+  ASSERT_EQ(result.status, propagation_status_t::converged);
+  EXPECT_EQ(result.bound_changes, 2);
+  EXPECT_EQ(p.lower, (std::vector<double>{0, 0, -1, 5, 2}));
+  EXPECT_EQ(p.upper, (std::vector<double>{1, 1, inf, 6, inf}));
+}
+
 TEST(NaiveDomainPropagation, PreservesSmallResidualUnderCancellation)
 {
   propagation_problem_t p;
@@ -351,6 +380,311 @@ TEST(NaiveDomainPropagation, PreservesEveryFeasibleSmallBinaryAssignment)
     }
     EXPECT_GT(feasible_assignments, 0);
   }
+}
+
+// The tests below use the naive propagator's own defaults: propagate_domains_naive(p) runs
+// naive_propagation_default_rounds rounds with naive_propagation_tolerances().
+TEST(NaiveDomainPropagation, DefaultTolerancesFollowSolverTolerances)
+{
+  propagation_tolerances_t::solver_tolerances_t solver;
+  auto tolerances = mip::naive_propagation_tolerances<double>();
+  EXPECT_EQ(tolerances.absolute, solver.absolute_tolerance);
+  EXPECT_EQ(tolerances.relative, solver.relative_tolerance);
+  EXPECT_EQ(tolerances.integrality, solver.integrality_tolerance);
+  EXPECT_EQ(tolerances.bound_update, 1e-5);
+  EXPECT_EQ(tolerances.zero, 1e-9);
+  EXPECT_EQ(tolerances.min_continuous_reduction, 0);
+  EXPECT_EQ(tolerances.coefficient_zero, 1e-9);
+  EXPECT_EQ(tolerances.min_deduction_coefficient, 1e-5);
+
+  solver.absolute_tolerance    = 1e-4;
+  solver.relative_tolerance    = 1e-7;
+  solver.integrality_tolerance = 1e-3;
+  tolerances                   = mip::naive_propagation_tolerances<double>(solver);
+  EXPECT_EQ(tolerances.absolute, 1e-4);
+  EXPECT_EQ(tolerances.relative, 1e-7);
+  EXPECT_EQ(tolerances.integrality, 1e-3);
+  EXPECT_EQ(tolerances.bound_update, 1e-5);
+}
+
+TEST(NaiveDomainPropagation, TreatsCoefficientBelowZeroToleranceAsAbsent)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  // 1e-10 * x + y <= 1 with x free and y in [0, 5]. The x term is absent, so alpha_min has no
+  // infinite term and y <= 1; x gets no bound.
+  propagation_problem_t original;
+  original.offsets      = {0, 2};
+  original.variables    = {0, 1};
+  original.coefficients = {1e-10, 1};
+  original.row_lower    = {-inf};
+  original.row_upper    = {1};
+  original.lower        = {-inf, 0};
+  original.upper        = {inf, 5};
+  original.types.assign(2, opt::var_t::CONTINUOUS);
+  auto p = original;
+  ASSERT_EQ(propagate_domains_naive(p).status, propagation_status_t::converged);
+  EXPECT_EQ(p.lower, (std::vector<double>{-inf, 0}));
+  EXPECT_EQ(p.upper, (std::vector<double>{inf, 1}));
+
+  // With the threshold disabled the infinite term of x blocks the deduction on y.
+  auto keep_all                      = mip::naive_propagation_tolerances<double>();
+  keep_all.coefficient_zero          = 0;
+  keep_all.min_deduction_coefficient = 0;
+  p                                  = original;
+  ASSERT_EQ(propagate_domains_naive(p, -1, keep_all).status, propagation_status_t::converged);
+  EXPECT_EQ(p.upper[1], 5);
+}
+
+TEST(NaiveDomainPropagation, SmallCoefficientCountsInActivityButDerivesNoBound)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  // 1e-6 * x + y >= 1 with x in [0, 1e6] and y in [0, 5]. The x term contributes up to 1 to
+  // alpha_max, so y >= 1 - 6 + 5 = 0 is no improvement; without it y >= 1 would be deduced.
+  propagation_problem_t p;
+  p.offsets      = {0, 2};
+  p.variables    = {0, 1};
+  p.coefficients = {1e-6, 1};
+  p.row_lower    = {1};
+  p.row_upper    = {inf};
+  p.lower        = {0, 0};
+  p.upper        = {1e6, 5};
+  p.types.assign(2, opt::var_t::CONTINUOUS);
+  const auto result = propagate_domains_naive(p);
+  ASSERT_EQ(result.status, propagation_status_t::converged);
+  EXPECT_EQ(result.bound_changes, 0);
+  EXPECT_EQ(p.lower, (std::vector<double>{0, 0}));
+
+  // 1e-6 * x + y <= 0 with integer x in [0, 10] and y fixed at 0 implies x <= 0, but the
+  // coefficient is in the band that derives no bound.
+  propagation_problem_t original;
+  original.offsets      = {0, 2};
+  original.variables    = {0, 1};
+  original.coefficients = {1e-6, 1};
+  original.row_lower    = {-inf};
+  original.row_upper    = {0};
+  original.lower        = {0, 0};
+  original.upper        = {10, 0};
+  original.types        = {opt::var_t::INTEGER, opt::var_t::CONTINUOUS};
+  p                     = original;
+  ASSERT_EQ(propagate_domains_naive(p).status, propagation_status_t::converged);
+  EXPECT_EQ(p.upper[0], 10);
+
+  auto no_band                      = mip::naive_propagation_tolerances<double>();
+  no_band.min_deduction_coefficient = 0;
+  p                                 = original;
+  ASSERT_EQ(propagate_domains_naive(p, -1, no_band).status, propagation_status_t::converged);
+  EXPECT_EQ(p.upper[0], 0);
+}
+
+TEST(NaiveDomainPropagation, KeepsFeasibleBinaryWithSmallCoefficientInLargeRow)
+{
+  // -1e6 * x1 - 0.1 * x2 + x3 - 1e-6 * x0 = 2999998 holds exactly at x0 = 0, x1 = -3, x2 = 0,
+  // x3 = -2. The rounding error of an activity near 3e6, divided by 1e-6, is far above the
+  // integrality tolerance: deducing a bound for x0 from this row fixed it to 1.
+  propagation_problem_t p;
+  p.offsets      = {0, 4};
+  p.variables    = {1, 2, 3, 0};
+  p.coefficients = {-1e6, -0.1, 1, -1e-6};
+  p.row_lower = p.row_upper = {2999998};
+  p.lower                   = {0, -3, -3, -2};
+  p.upper                   = {1, 0, 0, -2};
+  p.types.assign(4, opt::var_t::INTEGER);
+  ASSERT_EQ(propagate_domains_naive(p).status, propagation_status_t::converged);
+  EXPECT_EQ(p.lower, (std::vector<double>{0, -3, 0, -2}));
+  EXPECT_EQ(p.upper, (std::vector<double>{1, -3, 0, -2}));
+}
+
+TEST(NaiveDomainPropagation, TreatsToleratedRowViolationAsZeroSlack)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  // Each row is violated by 5e-7 at its best activity, within the 1e-6 row tolerance. The row
+  // is feasible, so x is pushed to the bound that attains that activity instead of past it.
+  struct tolerated_case_t {
+    double coefficient, row_lower, row_upper, y;
+    opt::var_t type;
+    double expected;
+  };
+  const tolerated_case_t cases[] = {
+    {0.01, -inf, 1, 1.0000005, opt::var_t::INTEGER, 0},     // alpha_min > beta_upper
+    {0.01, -inf, 1, 1.0000005, opt::var_t::CONTINUOUS, 0},  // same, continuous x
+    {0.01, 1, inf, 0.9899995, opt::var_t::INTEGER, 1},      // alpha_max < beta_lower
+    {-0.01, -inf, 1, 1.0100005, opt::var_t::INTEGER, 1},    // negative coefficient
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(&c - cases);
+    propagation_problem_t p;
+    p.offsets      = {0, 2};
+    p.variables    = {0, 1};
+    p.coefficients = {c.coefficient, 1};
+    p.row_lower    = {c.row_lower};
+    p.row_upper    = {c.row_upper};
+    p.lower        = {0, c.y};
+    p.upper        = {1, c.y};
+    p.types        = {c.type, opt::var_t::CONTINUOUS};
+    ASSERT_EQ(propagate_domains_naive(p).status, propagation_status_t::converged);
+    EXPECT_EQ(p.lower[0], c.expected);
+    EXPECT_EQ(p.upper[0], c.expected);
+  }
+}
+
+TEST(NaiveDomainPropagation, StoresEveryImprovementAboveBoundUpdate)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  // x <= 95000 tightens [0, 100000] by 5% of its width; z <= 10 makes an infinite bound finite.
+  propagation_problem_t original;
+  original.offsets      = {0, 1, 2};
+  original.variables    = {0, 1};
+  original.coefficients = {1, 1};
+  original.row_lower    = {-inf, -inf};
+  original.row_upper    = {95000, 10};
+  original.lower        = {0, 0};
+  original.upper        = {100000, inf};
+  original.types.assign(2, opt::var_t::CONTINUOUS);
+  auto p = original;
+  ASSERT_EQ(propagate_domains_naive(p).status, propagation_status_t::converged);
+  EXPECT_EQ(p.upper, (std::vector<double>{95000, 10}));
+
+  // The optional minimum reduction rejects both: 5% is below 10%, and 10% of an infinite
+  // width is infinite.
+  auto reduction                     = mip::naive_propagation_tolerances<double>();
+  reduction.min_continuous_reduction = 0.1;
+  p                                  = original;
+  ASSERT_EQ(propagate_domains_naive(p, -1, reduction).status, propagation_status_t::converged);
+  EXPECT_EQ(p.upper, (std::vector<double>{100000, inf}));
+}
+
+TEST(NaiveDomainPropagation, TreatsVariableAsFixedOnlyBelowZeroWidth)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  // x in [2, 2.000005] with x >= 2.000004 and x <= 2.000001. The width is above 1e-9, so x is
+  // not fixed and the two deductions cross by 3e-6, beyond the 1e-6 tolerance.
+  propagation_problem_t original;
+  original.offsets      = {0, 1, 2};
+  original.variables    = {0, 0};
+  original.coefficients = {1, 1};
+  original.row_lower    = {2.000004, -inf};
+  original.row_upper    = {inf, 2.000001};
+  original.lower        = {2};
+  original.upper        = {2.000005};
+  original.types        = {opt::var_t::CONTINUOUS};
+  auto p                = original;
+  EXPECT_EQ(propagate_domains_naive(p).status, propagation_status_t::infeasible);
+
+  // A fixed-variable width of 1e-5 skips x, so the crossing is never seen.
+  auto wide = mip::naive_propagation_tolerances<double>();
+  wide.zero = 1e-5;
+  p         = original;
+  EXPECT_EQ(propagate_domains_naive(p, -1, wide).status, propagation_status_t::converged);
+}
+
+TEST(NaiveDomainPropagation, StopsAtDefaultRoundLimit)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  // x <= y - 2e-5 and y <= x shrink both upper bounds by 2e-5 per round, so the infeasibility
+  // would take billions of rounds to reach. The bounds at the limit are still valid.
+  propagation_problem_t p;
+  p.offsets      = {0, 2, 4};
+  p.variables    = {0, 1, 1, 0};
+  p.coefficients = {1, -1, 1, -1};
+  p.row_lower    = {-inf, -inf};
+  p.row_upper    = {-2e-5, 0};
+  p.lower        = {0, 0};
+  p.upper        = {1e5, 1e5};
+  p.types.assign(2, opt::var_t::CONTINUOUS);
+  const auto result = propagate_domains_naive(p);
+  EXPECT_EQ(result.status, propagation_status_t::round_limit);
+  EXPECT_EQ(result.rounds, mip::naive_propagation_default_rounds);
+  EXPECT_EQ(mip::naive_propagation_default_rounds, 50);
+  EXPECT_LT(p.upper[0], 1e5);
+  EXPECT_GT(p.upper[0], 1e5 - 1);
+}
+
+TEST(NaiveDomainPropagation, PreservesFeasibleAssignmentsOnRandomIntegerModels)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  // Exhaustive enumeration is an oracle independent of the propagator. Coefficients span
+  // twelve orders of magnitude, including the band that derives no bound, and are not exactly
+  // representable, so row activities carry rounding error. An assignment that violates no row
+  // by more than 1e-9 in extended precision must survive propagation.
+  const double coefficients[] = {1, 0.1, 0.3, 1e-3, 1e-6, 7, 1e3, 1e6, 0.7, 2.5};
+  const double slacks[]       = {0, 0, 0.5, 1, 3};
+  std::mt19937 rng(20261120);
+  const auto pick = [&rng](int low, int high) {
+    return std::uniform_int_distribution<int>(low, high)(rng);
+  };
+  long long feasible_assignments = 0;
+  for (int model = 0; model < 5000; ++model) {
+    SCOPED_TRACE(model);
+    const int variables = pick(2, 4), rows = pick(1, 3);
+    propagation_problem_t p;
+    std::vector<int> planted(variables);
+    for (int v = 0; v < variables; ++v) {
+      const int low = pick(-3, 3), high = low + pick(0, 3);
+      p.lower.push_back(low);
+      p.upper.push_back(high);
+      planted[v] = pick(low, high);
+    }
+    p.types.assign(variables, opt::var_t::INTEGER);
+    p.offsets.push_back(0);
+    for (int row = 0; row < rows; ++row) {
+      std::vector<int> order(variables);
+      std::iota(order.begin(), order.end(), 0);
+      std::shuffle(order.begin(), order.end(), rng);
+      const int entries    = pick(1, variables);
+      long double activity = 0;
+      for (int e = 0; e < entries; ++e) {
+        const double a = (pick(0, 1) ? 1 : -1) * coefficients[pick(0, 9)];
+        p.variables.push_back(order[e]);
+        p.coefficients.push_back(a);
+        activity += static_cast<long double>(a) * planted[order[e]];
+      }
+      p.offsets.push_back(p.variables.size());
+      const int kind                = pick(0, 3);  // <=, >=, ==, ranged
+      const double planted_activity = static_cast<double>(activity);
+      double row_lower              = planted_activity - slacks[pick(0, 4)];
+      double row_upper              = planted_activity + slacks[pick(0, 4)];
+      if (kind == 0) { row_lower = -inf; }
+      if (kind == 1) { row_upper = inf; }
+      if (kind == 2) { row_lower = row_upper = planted_activity; }
+      p.row_lower.push_back(row_lower);
+      p.row_upper.push_back(row_upper);
+    }
+    const auto original = p;
+    const auto status   = propagate_domains_naive(p).status;
+
+    std::vector<int> x(variables);
+    for (int v = 0; v < variables; ++v) {
+      x[v] = static_cast<int>(original.lower[v]);
+    }
+    int feasible = 0;
+    while (true) {
+      long double violation = 0;
+      for (int row = 0; row < rows; ++row) {
+        long double activity = 0;
+        for (int k = original.offsets[row]; k < original.offsets[row + 1]; ++k) {
+          activity += static_cast<long double>(original.coefficients[k]) * x[original.variables[k]];
+        }
+        violation = std::max(
+          {violation, original.row_lower[row] - activity, activity - original.row_upper[row]});
+      }
+      if (violation <= 1e-9L) {
+        ++feasible;
+        for (int v = 0; v < variables; ++v) {
+          EXPECT_GE(x[v], p.lower[v]);
+          EXPECT_LE(x[v], p.upper[v]);
+        }
+      }
+      int v = 0;
+      while (v < variables && ++x[v] > static_cast<int>(original.upper[v])) {
+        x[v] = static_cast<int>(original.lower[v]);
+        ++v;
+      }
+      if (v == variables) { break; }
+    }
+    if (feasible > 0) { EXPECT_NE(status, propagation_status_t::infeasible); }
+    feasible_assignments += feasible;
+  }
+  EXPECT_GT(feasible_assignments, 5000);
 }
 
 }  // namespace cuopt::fix_and_propagate::test

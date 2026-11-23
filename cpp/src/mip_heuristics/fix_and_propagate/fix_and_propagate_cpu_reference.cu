@@ -366,6 +366,9 @@ propagation_result_t propagate_domains_cpu(propagation_problem_t<i_t, f_t>& p,
                   std::isfinite(tolerances.bound_update) && tolerances.bound_update >= 0,
                 error_type_t::ValidationError,
                 "Invalid propagation tolerance");
+  cuopt_expects(tolerances.min_continuous_reduction == 0,
+                error_type_t::ValidationError,
+                "min_continuous_reduction is only supported by the naive propagator");
   domain_propagator_t<i_t, f_t> propagator(p, tolerances);
   return propagator.propagate(max_rounds);
 }

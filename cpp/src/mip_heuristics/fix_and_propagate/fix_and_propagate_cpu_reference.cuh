@@ -28,6 +28,9 @@ struct propagation_problem_t {
   std::vector<i_t> offsets, variables;
   std::vector<f_t> coefficients, row_lower, row_upper, lower, upper;
   std::vector<var_t> types;
+
+  i_t n_constraints() const { return static_cast<i_t>(row_lower.size()); }
+  i_t n_variables() const { return static_cast<i_t>(lower.size()); }
 };
 
 // Match the load-balanced GPU defaults while keeping each numerical role separate.
@@ -38,6 +41,19 @@ struct propagation_tolerances_t {
   f_t relative{solver_tolerances_t{}.relative_tolerance};
   f_t integrality{solver_tolerances_t{}.integrality_tolerance};
   f_t bound_update{f_t{1000} * absolute};
+  // Naive propagator treats a variable as fixed when upper - lower < zero; the CPU reference
+  // ignores it.
+  f_t zero{integrality};
+  // Naive propagator only. Continuous updates must also exceed this fraction of the domain
+  // width, so a continuous variable with an infinite bound is never tightened; 0 disables.
+  f_t min_continuous_reduction{0};
+  // Naive propagator only. A coefficient with |a| < coefficient_zero is treated as absent from
+  // its row; 0 keeps every nonzero coefficient.
+  f_t coefficient_zero{f_t{1e-9}};
+  // Naive propagator only. A coefficient with |a| <= min_deduction_coefficient still counts in
+  // the row activity but derives no bound for its variable: dividing the rounding error of the
+  // activity by a small coefficient can exceed the integrality tolerance. 0 disables.
+  f_t min_deduction_coefficient{f_t{1e-5}};
 };
 
 enum class propagation_status_t { converged, infeasible, round_limit };
