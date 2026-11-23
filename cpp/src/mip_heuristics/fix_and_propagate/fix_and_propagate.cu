@@ -6,6 +6,7 @@
 /* clang-format on */
 
 #include "fix_and_propagate.cuh"
+#include "fix_and_propagate_naive.cuh"
 
 #include <mip_heuristics/mip_constants.hpp>
 #include <mip_heuristics/problem/load_balanced_problem.cuh>
@@ -14,7 +15,26 @@
 #include <raft/core/device_setter.hpp>
 #include <raft/util/cudart_utils.hpp>
 
+#include <vector>
+
 namespace cuopt::mathematical_optimization::mip {
+
+// Temporary switch: true runs the serial host propagator instead of the load-balanced GPU one.
+constexpr bool use_naive_propagation = true;
+
+namespace {
+
+const char* propagation_status_to_string(propagation_status_t status)
+{
+  switch (status) {
+    case propagation_status_t::converged: return "CONVERGED";
+    case propagation_status_t::infeasible: return "INFEASIBLE";
+    case propagation_status_t::round_limit: return "ROUND_LIMIT";
+  }
+  return "UNKNOWN";
+}
+
+}  // namespace
 
 template <typename i_t, typename f_t>
 fix_and_propagate_t<i_t, f_t>::fix_and_propagate_t(problem_t<i_t, f_t>& problem)
@@ -46,6 +66,30 @@ template <typename i_t, typename f_t>
 void fix_and_propagate_t<i_t, f_t>::run()
 {
   raft::device_setter guard(device_id_);
+  if constexpr (use_naive_propagation) {
+    auto host_problem = copy_propagation_problem_to_host(*problem);
+    // Row feasibility and integrality follow the problem's own tolerances.
+    naive_domain_propagator_t<i_t, f_t> propagator(
+      host_problem, naive_propagation_tolerances<f_t>(problem->tolerances));
+
+    const auto result = propagator.propagate();
+
+    std::vector<f_t> host_bounds(2 * host_problem.n_variables());
+    for (i_t v = 0; v < host_problem.n_variables(); ++v) {
+      host_bounds[2 * v]     = host_problem.lower[v];
+      host_bounds[2 * v + 1] = host_problem.upper[v];
+    }
+    raft::copy(
+      d_bounds_.data(), host_bounds.data(), host_bounds.size(), problem->handle_ptr->get_stream());
+    problem->handle_ptr->sync_stream();
+    CUOPT_LOG_INFO(
+      "[Fix and propagate] Initial naive propagation: status %s, bound changes %d, rounds %d",
+      propagation_status_to_string(result.status),
+      result.bound_changes,
+      result.rounds);
+    return;
+  }
+
   // Use fp_fom's tolerances and minimum continuous-domain reduction for this heuristic.
   // Feasibility and integrality live on this heuristic's own copy of the problem, so the
   // shared propagator and its other callers keep their defaults.
