@@ -190,6 +190,45 @@ TEST(CpuDomainPropagation, TightensBothSidesWithEitherCoefficientSign)
   }
 }
 
+TEST(CpuDomainPropagation, DiscardsCandidatesAboveMaxCandidateBound)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  // -2e10 <= x <= 2e10 with x free.
+  propagation_problem_t original;
+  original.offsets      = {0, 1};
+  original.variables    = {0};
+  original.coefficients = {1};
+  original.row_lower    = {-2e10};
+  original.row_upper    = {2e10};
+  original.lower        = {-inf};
+  original.upper        = {inf};
+  original.types        = {opt::var_t::CONTINUOUS};
+
+  // The default tolerances leave the cap disabled.
+  auto p = original;
+  ASSERT_EQ(propagate_domains_cpu(p).status, propagation_status_t::converged);
+  EXPECT_EQ(p.lower[0], -2e10);
+  EXPECT_EQ(p.upper[0], 2e10);
+
+  mip::propagation_tolerances_t<double> capped;
+  capped.max_candidate_bound = 1e10;
+  p                          = original;
+  ASSERT_EQ(propagate_domains_cpu(p, 1000, capped).status, propagation_status_t::converged);
+  EXPECT_EQ(p.lower[0], -inf);
+  EXPECT_EQ(p.upper[0], inf);
+
+  // Only the candidate is checked, so bounds above the cap are still tightened below it.
+  for (double upper : {inf, 1e12}) {
+    p           = original;
+    p.row_lower = {-5e9};
+    p.row_upper = {5e9};
+    p.upper     = {upper};
+    ASSERT_EQ(propagate_domains_cpu(p, 1000, capped).status, propagation_status_t::converged);
+    EXPECT_EQ(p.lower[0], -5e9);
+    EXPECT_EQ(p.upper[0], 5e9);
+  }
+}
+
 TEST(CpuDomainPropagation, HandlesInfiniteBoundsAndZeroCoefficients)
 {
   const double inf = std::numeric_limits<double>::infinity();

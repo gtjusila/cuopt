@@ -17,7 +17,8 @@
 #include <vector>
 
 namespace cuopt::mathematical_optimization::mip {
-namespace {
+// Implementation details of the naive propagator.
+namespace cpu_naive_propagation::detail {
 
 // Row activities alpha_min/max split into the sum of finite contributions and the
 // number of infinite ones, so a residual never evaluates infinity - infinity.
@@ -56,11 +57,28 @@ naive_activity_t<i_t, f_t> compute_naive_activity(const propagation_problem_t<i_
     const i_t idx  = problem.variables[k];
     const f_t low  = coeff > 0 ? lower[idx] : upper[idx];
     const f_t high = coeff > 0 ? upper[idx] : lower[idx];
-    activity.minimum_infinite_count += !std::isfinite(low);
-    activity.maximum_infinite_count += !std::isfinite(high);
+    // isfinite is false for +-infinity. An infinite bound is counted and enters the finite
+    // sum as 0; a term with both bounds infinite adds nothing to either sum.
+    const bool low_finite  = std::isfinite(low);
+    const bool high_finite = std::isfinite(high);
+    if (!low_finite && !high_finite) {
+      ++activity.minimum_infinite_count;
+      ++activity.maximum_infinite_count;
+      continue;
+    }
     coefficients.push_back(coeff);
-    minimum_bounds.push_back(std::isfinite(low) ? low : 0);
-    maximum_bounds.push_back(std::isfinite(high) ? high : 0);
+    if (low_finite) {
+      minimum_bounds.push_back(low);
+    } else {
+      ++activity.minimum_infinite_count;
+      minimum_bounds.push_back(0);
+    }
+    if (high_finite) {
+      maximum_bounds.push_back(high);
+    } else {
+      ++activity.maximum_infinite_count;
+      maximum_bounds.push_back(0);
+    }
   }
   activity.minimum_finite =
     compensated_dot2(coefficients.data(), minimum_bounds.data(), coefficients.size());
@@ -69,9 +87,19 @@ naive_activity_t<i_t, f_t> compute_naive_activity(const propagation_problem_t<i_
   return activity;
 }
 
-// One term of equations (4a)/(4b): (beta - alpha) / a_j + own_bound, where alpha is the
-// activity paired with the row side beta and own_bound (u_j for a lower bound, l_j for an
-// upper bound) is the bound of x_j that alpha contains.
+// For a row beta_lower <= sum_k a_k x_k <= beta_upper with bounds l_k <= x_k <= u_k, the
+// activities are
+//   alpha_min = sum_{a_k > 0} a_k l_k + sum_{a_k < 0} a_k u_k
+//   alpha_max = sum_{a_k > 0} a_k u_k + sum_{a_k < 0} a_k l_k
+// Removing x_j's own term from alpha and solving the row side for x_j gives
+//   a_j > 0:  x_j >= (beta_lower - alpha_max) / a_j + u_j
+//             x_j <= (beta_upper - alpha_min) / a_j + l_j
+//   a_j < 0:  x_j >= (beta_upper - alpha_min) / a_j + u_j
+//             x_j <= (beta_lower - alpha_max) / a_j + l_j
+// This returns an equation of the form: (beta - alpha) / a_j + own_bound, where alpha is the
+// activity paired with the row side beta (alpha_max with beta_lower, alpha_min with beta_upper) and
+// own_bound (u_j for a lower bound, l_j for an upper bound) is the bound of x_j that alpha
+// contains.
 // If own_bound is the only infinite term, alpha's finite part already excludes it.
 // No deduction when beta is infinite or another term of alpha is infinite.
 // The row check accepts alpha_min > beta_upper and alpha_max < beta_lower within the row
@@ -88,35 +116,200 @@ std::optional<f_t> naive_candidate(row_side_t side,
                                    f_t own_bound)
 {
   if (!std::isfinite(beta_side)) { return std::nullopt; }
-  const bool own_infinite = !std::isfinite(own_bound);
-  if (activity_infinite_count > static_cast<i_t>(own_infinite)) { return std::nullopt; }
-  f_t slack = beta_side - activity_finite;
-  if (activity_infinite_count == 0) {
-    slack = side == row_side_t::upper ? std::max(slack, f_t{0}) : std::min(slack, f_t{0});
+  // Several infinite terms: the residual of every variable is infinite, no candidate.
+  if (activity_infinite_count > 1) { return std::nullopt; }
+  // One infinite term: only the variable that owns it gets a candidate. activity_finite
+  // already excludes its term, so beta - activity_finite is its residual slack.
+  if (activity_infinite_count == 1) {
+    if (std::isfinite(own_bound)) { return std::nullopt; }
+    return (beta_side - activity_finite) / coeff;
   }
-  const f_t candidate = slack / coeff;
-  return own_infinite ? candidate : candidate + own_bound;
+  // No infinite term: every variable gets a candidate. beta - activity_finite is the slack of
+  // the whole row; a row the check accepted within tolerance has none left.
+  f_t slack = beta_side - activity_finite;
+  slack     = side == row_side_t::upper ? std::max(slack, f_t{0}) : std::min(slack, f_t{0});
+  return slack / coeff + own_bound;
 }
 
-}  // namespace
+// Throws a ValidationError unless every tolerance is finite and nonnegative,
+// min_continuous_reduction lies in [0, 1] and max_candidate_bound is nonnegative (it may be
+// infinite).
+template <typename f_t>
+inline void check_tolerances(const propagation_tolerances_t<f_t>& tolerances)
+{
+  const auto finite_nonnegative = [](f_t value) { return std::isfinite(value) && value >= 0; };
+  cuopt_expects(
+    finite_nonnegative(tolerances.absolute) && finite_nonnegative(tolerances.relative) &&
+      finite_nonnegative(tolerances.integrality) && finite_nonnegative(tolerances.bound_update) &&
+      finite_nonnegative(tolerances.zero) && finite_nonnegative(tolerances.coefficient_zero) &&
+      finite_nonnegative(tolerances.min_deduction_coefficient) &&
+      tolerances.min_continuous_reduction >= 0 && tolerances.min_continuous_reduction <= 1 &&
+      tolerances.max_candidate_bound >= 0,
+    error_type_t::ValidationError,
+    "Invalid propagation tolerance");
+}
+
+// True when the row sides cross, or no point of the domain satisfies a side, beyond the row
+// feasibility tolerance (absolute + relative).
+template <typename i_t, typename f_t>
+bool is_row_infeasible(f_t row_lower,
+                       f_t row_upper,
+                       const naive_activity_t<i_t, f_t>& activity,
+                       const propagation_tolerances_t<f_t>& tolerances)
+{
+  const f_t feasibility_tolerance =
+    get_cstr_tolerance<i_t, f_t>(row_lower, row_upper, tolerances.absolute, tolerances.relative);
+  return row_lower > row_upper + feasibility_tolerance ||
+         activity.minimum() > row_upper + feasibility_tolerance ||
+         activity.maximum() < row_lower - feasibility_tolerance;
+}
+
+// Sets lower_candidates/upper_candidates to the tightest candidate bound per variable over all
+// rows, starting from lower/upper and before the bound_update threshold. Integer candidates are
+// rounded with the integrality tolerance.
+template <typename i_t, typename f_t>
+void get_update_candidates(const propagation_problem_t<i_t, f_t>& p,
+                           const std::vector<f_t>& lower,
+                           const std::vector<f_t>& upper,
+                           const std::vector<naive_activity_t<i_t, f_t>>& activities,
+                           const propagation_tolerances_t<f_t>& tolerances,
+                           std::vector<f_t>& lower_candidates,
+                           std::vector<f_t>& upper_candidates)
+{
+  lower_candidates = lower;
+  upper_candidates = upper;
+  for (i_t row = 0; row < p.n_constraints(); ++row) {
+    const f_t feasibility_tolerance = get_cstr_tolerance<i_t, f_t>(
+      p.row_lower[row], p.row_upper[row], tolerances.absolute, tolerances.relative);
+    // A side that every point of the domain satisfies cannot tighten any bound.
+    const auto& activity       = activities[row];
+    const bool lower_redundant = activity.minimum() > p.row_lower[row] - feasibility_tolerance;
+    const bool upper_redundant = activity.maximum() < p.row_upper[row] + feasibility_tolerance;
+    if (lower_redundant && upper_redundant) { continue; }
+    for (i_t k = p.offsets[row]; k < p.offsets[row + 1]; ++k) {
+      const f_t coeff = p.coefficients[k];
+      if (coeff == 0 || std::abs(coeff) < tolerances.coefficient_zero) { continue; }
+      // The term stays in the activity, but dividing by it would amplify rounding error.
+      if (std::abs(coeff) <= tolerances.min_deduction_coefficient) { continue; }
+      const i_t idx = p.variables[k];
+      const f_t l_j = lower[idx];
+      const f_t u_j = upper[idx];
+      // A variable without room is fixed.
+      if (u_j - l_j <= 0 || u_j - l_j < tolerances.zero) { continue; }
+      std::optional<f_t> lower_candidate, upper_candidate;
+      if (coeff > 0) {
+        // x_j >= (beta_lower - alpha_max) / a_j + u_j
+        // x_j <= (beta_upper - alpha_min) / a_j + l_j
+        if (!lower_redundant) {
+          lower_candidate = naive_candidate(row_side_t::lower,
+                                            p.row_lower[row],
+                                            activity.maximum_finite,
+                                            activity.maximum_infinite_count,
+                                            coeff,
+                                            u_j);
+        }
+        if (!upper_redundant) {
+          upper_candidate = naive_candidate(row_side_t::upper,
+                                            p.row_upper[row],
+                                            activity.minimum_finite,
+                                            activity.minimum_infinite_count,
+                                            coeff,
+                                            l_j);
+        }
+      } else {
+        // x_j >= (beta_upper - alpha_min) / a_j + u_j  (dividing by a_j < 0 flips the side)
+        // x_j <= (beta_lower - alpha_max) / a_j + l_j
+        if (!upper_redundant) {
+          lower_candidate = naive_candidate(row_side_t::upper,
+                                            p.row_upper[row],
+                                            activity.minimum_finite,
+                                            activity.minimum_infinite_count,
+                                            coeff,
+                                            u_j);
+        }
+        if (!lower_redundant) {
+          upper_candidate = naive_candidate(row_side_t::lower,
+                                            p.row_lower[row],
+                                            activity.maximum_finite,
+                                            activity.maximum_infinite_count,
+                                            coeff,
+                                            l_j);
+        }
+      }
+
+      // A huge candidate is most likely cancellation noise from a row with a huge activity.
+      if (tolerances.max_candidate_bound > 0) {
+        if (lower_candidate && std::abs(*lower_candidate) > tolerances.max_candidate_bound) {
+          lower_candidate.reset();
+        }
+        if (upper_candidate && std::abs(*upper_candidate) > tolerances.max_candidate_bound) {
+          upper_candidate.reset();
+        }
+      }
+
+      const bool is_integer = p.types[idx] == var_t::INTEGER;
+      if (lower_candidate) {
+        const f_t candidate =
+          is_integer ? std::ceil(*lower_candidate - tolerances.integrality) : *lower_candidate;
+        lower_candidates[idx] = std::max(lower_candidates[idx], candidate);
+      }
+      if (upper_candidate) {
+        const f_t candidate =
+          is_integer ? std::floor(*upper_candidate + tolerances.integrality) : *upper_candidate;
+        upper_candidates[idx] = std::min(upper_candidates[idx], candidate);
+      }
+    }
+  }
+}
+
+// Writes each candidate whose change from the round-start bound exceeds the update threshold
+// (bound_update, or min_continuous_reduction of the domain width for a continuous variable if
+// larger) into p, and counts it in result. Sets result.status to infeasible and stops,
+// possibly after committing earlier variables, when a variable's candidates cross by more
+// than the absolute tolerance.
+template <typename i_t, typename f_t>
+void commit_update_candidates(propagation_problem_t<i_t, f_t>& p,
+                              const std::vector<f_t>& lower_start,
+                              const std::vector<f_t>& upper_start,
+                              const std::vector<f_t>& lower_candidates,
+                              const std::vector<f_t>& upper_candidates,
+                              const propagation_tolerances_t<f_t>& tolerances,
+                              propagation_result_t& result)
+{
+  for (i_t idx = 0; idx < p.n_variables(); ++idx) {
+    if (lower_candidates[idx] > upper_candidates[idx] + tolerances.absolute) {
+      result.status = propagation_status_t::infeasible;
+      return;
+    }
+    // Reconcile a tolerated crossing without storing an inverted interval.
+    const f_t lower = std::min(lower_candidates[idx], upper_start[idx]);
+    const f_t upper = std::max(upper_candidates[idx], lower);
+    f_t threshold   = tolerances.bound_update;
+    if (p.types[idx] != var_t::INTEGER && tolerances.min_continuous_reduction > 0) {
+      threshold = std::max(
+        threshold, tolerances.min_continuous_reduction * (upper_start[idx] - lower_start[idx]));
+    }
+    if (std::abs(lower - lower_start[idx]) > threshold) {
+      p.lower[idx] = lower;
+      ++result.bound_changes;
+      ++result.bound_changes_per_round.back();
+    }
+    if (std::abs(upper - upper_start[idx]) > threshold) {
+      p.upper[idx] = upper;
+      ++result.bound_changes;
+      ++result.bound_changes_per_round.back();
+    }
+  }
+}
+
+}  // namespace cpu_naive_propagation::detail
 
 template <typename i_t, typename f_t>
 naive_domain_propagator_t<i_t, f_t>::naive_domain_propagator_t(
   propagation_problem_t<i_t, f_t>& problem, propagation_tolerances_t<f_t> tolerances)
   : p_(&problem), tolerances_(tolerances)
 {
-  cuopt_expects(std::isfinite(tolerances.absolute) && tolerances.absolute >= 0 &&
-                  std::isfinite(tolerances.relative) && tolerances.relative >= 0 &&
-                  std::isfinite(tolerances.integrality) && tolerances.integrality >= 0 &&
-                  std::isfinite(tolerances.bound_update) && tolerances.bound_update >= 0 &&
-                  std::isfinite(tolerances.zero) && tolerances.zero >= 0 &&
-                  std::isfinite(tolerances.coefficient_zero) && tolerances.coefficient_zero >= 0 &&
-                  std::isfinite(tolerances.min_deduction_coefficient) &&
-                  tolerances.min_deduction_coefficient >= 0 &&
-                  tolerances.min_continuous_reduction >= 0 &&
-                  tolerances.min_continuous_reduction <= 1,
-                error_type_t::ValidationError,
-                "Invalid propagation tolerance");
+  cpu_naive_propagation::detail::check_tolerances(tolerances);
   for (i_t idx = 0; idx < p_->n_variables(); ++idx) {
     if (p_->types[idx] == var_t::INTEGER) {
       // Round the endpoint itself; max/min with the unrounded endpoint could
@@ -136,10 +329,10 @@ naive_domain_propagator_t<i_t, f_t>::naive_domain_propagator_t(
 template <typename i_t, typename f_t>
 propagation_result_t naive_domain_propagator_t<i_t, f_t>::propagate(int max_rounds)
 {
+  namespace detail = cpu_naive_propagation::detail;
   cuopt_expects(max_rounds >= -1,
                 error_type_t::ValidationError,
                 "Use -1 for unlimited rounds or a nonnegative round limit");
-  const auto& tolerances = tolerances_;
   propagation_result_t result{propagation_status_t::converged};
   if (infeasible_) {
     result.status = propagation_status_t::infeasible;
@@ -147,7 +340,7 @@ propagation_result_t naive_domain_propagator_t<i_t, f_t>::propagate(int max_roun
   }
   if (p_->n_constraints() == 0) { return result; }
 
-  std::vector<naive_activity_t<i_t, f_t>> activities(p_->n_constraints());
+  std::vector<detail::naive_activity_t<i_t, f_t>> activities(p_->n_constraints());
   while (max_rounds < 0 || result.rounds < max_rounds) {
     ++result.rounds;
     result.bound_changes_per_round.push_back(0);
@@ -157,119 +350,25 @@ propagation_result_t naive_domain_propagator_t<i_t, f_t>::propagate(int max_roun
 
     for (i_t row = 0; row < p_->n_constraints(); ++row) {
       ++result.rows_processed;
-      activities[row] = compute_naive_activity(
-        *p_, lower_start, upper_start, row, tolerances.coefficient_zero, result);
-      const f_t feasibility_tolerance = get_cstr_tolerance<i_t, f_t>(
-        p_->row_lower[row], p_->row_upper[row], tolerances.absolute, tolerances.relative);
-      if (p_->row_lower[row] > p_->row_upper[row] + feasibility_tolerance ||
-          activities[row].minimum() > p_->row_upper[row] + feasibility_tolerance ||
-          activities[row].maximum() < p_->row_lower[row] - feasibility_tolerance) {
+      activities[row] = detail::compute_naive_activity(
+        *p_, lower_start, upper_start, row, tolerances_.coefficient_zero, result);
+      if (detail::is_row_infeasible(
+            p_->row_lower[row], p_->row_upper[row], activities[row], tolerances_)) {
         infeasible_   = true;
         result.status = propagation_status_t::infeasible;
         return result;
       }
     }
 
-    // Tightest candidate over all rows, before the bound_update threshold.
-    std::vector<f_t> new_lower = lower_start;
-    std::vector<f_t> new_upper = upper_start;
-    for (i_t row = 0; row < p_->n_constraints(); ++row) {
-      const f_t feasibility_tolerance = get_cstr_tolerance<i_t, f_t>(
-        p_->row_lower[row], p_->row_upper[row], tolerances.absolute, tolerances.relative);
-      // A side that every point of the domain satisfies cannot tighten any bound.
-      const auto& activity       = activities[row];
-      const bool lower_redundant = activity.minimum() > p_->row_lower[row] - feasibility_tolerance;
-      const bool upper_redundant = activity.maximum() < p_->row_upper[row] + feasibility_tolerance;
-      if (lower_redundant && upper_redundant) { continue; }
-      for (i_t k = p_->offsets[row]; k < p_->offsets[row + 1]; ++k) {
-        const f_t coeff = p_->coefficients[k];
-        if (coeff == 0 || std::abs(coeff) < tolerances.coefficient_zero) { continue; }
-        // The term stays in the activity, but dividing by it would amplify rounding error.
-        if (std::abs(coeff) <= tolerances.min_deduction_coefficient) { continue; }
-        const i_t idx = p_->variables[k];
-        const f_t l_j = lower_start[idx];
-        const f_t u_j = upper_start[idx];
-        // A variable without room is fixed.
-        if (u_j - l_j <= 0 || u_j - l_j < tolerances.zero) { continue; }
-        std::optional<f_t> lower_candidate, upper_candidate;
-        if (coeff > 0) {
-          // (4a) lower: (beta_lower - alpha_max) / a_j + u_j
-          //      upper: (beta_upper - alpha_min) / a_j + l_j
-          if (!lower_redundant) {
-            lower_candidate = naive_candidate(row_side_t::lower,
-                                              p_->row_lower[row],
-                                              activity.maximum_finite,
-                                              activity.maximum_infinite_count,
-                                              coeff,
-                                              u_j);
-          }
-          if (!upper_redundant) {
-            upper_candidate = naive_candidate(row_side_t::upper,
-                                              p_->row_upper[row],
-                                              activity.minimum_finite,
-                                              activity.minimum_infinite_count,
-                                              coeff,
-                                              l_j);
-          }
-        } else {
-          // (4b) lower: (beta_upper - alpha_min) / a_j + u_j
-          //      upper: (beta_lower - alpha_max) / a_j + l_j
-          if (!upper_redundant) {
-            lower_candidate = naive_candidate(row_side_t::upper,
-                                              p_->row_upper[row],
-                                              activity.minimum_finite,
-                                              activity.minimum_infinite_count,
-                                              coeff,
-                                              u_j);
-          }
-          if (!lower_redundant) {
-            upper_candidate = naive_candidate(row_side_t::lower,
-                                              p_->row_lower[row],
-                                              activity.maximum_finite,
-                                              activity.maximum_infinite_count,
-                                              coeff,
-                                              l_j);
-          }
-        }
+    std::vector<f_t> lower_candidates, upper_candidates;
+    detail::get_update_candidates(
+      *p_, lower_start, upper_start, activities, tolerances_, lower_candidates, upper_candidates);
 
-        const bool is_integer = p_->types[idx] == var_t::INTEGER;
-        if (lower_candidate) {
-          const f_t lower =
-            is_integer ? std::ceil(*lower_candidate - tolerances.integrality) : *lower_candidate;
-          new_lower[idx] = std::max(new_lower[idx], lower);
-        }
-        if (upper_candidate) {
-          const f_t upper =
-            is_integer ? std::floor(*upper_candidate + tolerances.integrality) : *upper_candidate;
-          new_upper[idx] = std::min(new_upper[idx], upper);
-        }
-      }
-    }
-
-    for (i_t idx = 0; idx < p_->n_variables(); ++idx) {
-      if (new_lower[idx] > new_upper[idx] + tolerances.absolute) {
-        infeasible_   = true;
-        result.status = propagation_status_t::infeasible;
-        return result;
-      }
-      // Reconcile a tolerated crossing without storing an inverted interval.
-      const f_t lower = std::min(new_lower[idx], upper_start[idx]);
-      const f_t upper = std::max(new_upper[idx], lower);
-      f_t threshold   = tolerances.bound_update;
-      if (p_->types[idx] != var_t::INTEGER && tolerances.min_continuous_reduction > 0) {
-        threshold = std::max(
-          threshold, tolerances.min_continuous_reduction * (upper_start[idx] - lower_start[idx]));
-      }
-      if (std::abs(lower - lower_start[idx]) > threshold) {
-        p_->lower[idx] = lower;
-        ++result.bound_changes;
-        ++result.bound_changes_per_round.back();
-      }
-      if (std::abs(upper - upper_start[idx]) > threshold) {
-        p_->upper[idx] = upper;
-        ++result.bound_changes;
-        ++result.bound_changes_per_round.back();
-      }
+    detail::commit_update_candidates(
+      *p_, lower_start, upper_start, lower_candidates, upper_candidates, tolerances_, result);
+    if (result.status == propagation_status_t::infeasible) {
+      infeasible_ = true;
+      return result;
     }
     if (result.bound_changes_per_round.back() == 0) { return result; }
   }
@@ -277,40 +376,12 @@ propagation_result_t naive_domain_propagator_t<i_t, f_t>::propagate(int max_roun
   return result;
 }
 
-template <typename i_t, typename f_t>
-propagation_result_t propagate_domains_naive(propagation_problem_t<i_t, f_t>& p,
-                                             int max_rounds,
-                                             propagation_tolerances_t<f_t> tolerances)
-{
-  naive_domain_propagator_t<i_t, f_t> propagator(p, tolerances);
-  return propagator.propagate(max_rounds);
-}
-
-template <typename i_t, typename f_t>
-propagation_result_t propagate_domains_naive(propagation_problem_t<i_t, f_t>& p,
-                                             int max_rounds,
-                                             f_t tolerance)
-{
-  propagation_tolerances_t<f_t> tolerances{tolerance, f_t{0}, tolerance, tolerance};
-  tolerances.coefficient_zero          = f_t{0};
-  tolerances.min_deduction_coefficient = f_t{0};
-  return propagate_domains_naive(p, max_rounds, tolerances);
-}
-
 #if MIP_INSTANTIATE_FLOAT
 template class naive_domain_propagator_t<int, float>;
-template propagation_result_t propagate_domains_naive<int, float>(
-  propagation_problem_t<int, float>&, int, float);
-template propagation_result_t propagate_domains_naive<int, float>(
-  propagation_problem_t<int, float>&, int, propagation_tolerances_t<float>);
 #endif
 
 #if MIP_INSTANTIATE_DOUBLE
 template class naive_domain_propagator_t<int, double>;
-template propagation_result_t propagate_domains_naive<int, double>(
-  propagation_problem_t<int, double>&, int, double);
-template propagation_result_t propagate_domains_naive<int, double>(
-  propagation_problem_t<int, double>&, int, propagation_tolerances_t<double>);
 #endif
 
 }  // namespace cuopt::mathematical_optimization::mip

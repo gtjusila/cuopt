@@ -15,8 +15,9 @@ inline constexpr int naive_propagation_default_rounds = 50;
 
 // Tolerances the naive propagator uses unless the caller overrides them. Row feasibility and
 // integrality follow the solver tolerances. A variable is fixed when upper - lower < 1e-9, a
-// bound is stored when it improves by more than 1e-5, and there is no minimum reduction for
-// continuous variables.
+// bound is stored when it improves by more than 1e-5, there is no minimum reduction for
+// continuous variables, and candidate bounds above 1e10 in magnitude (the default
+// semi_continuous_big_m that bound_presolve_t uses as its cap) are discarded.
 template <typename f_t>
 propagation_tolerances_t<f_t> naive_propagation_tolerances(
   const typename propagation_tolerances_t<f_t>::solver_tolerances_t& solver = {})
@@ -30,14 +31,18 @@ propagation_tolerances_t<f_t> naive_propagation_tolerances(
   tolerances.min_continuous_reduction  = f_t{0};
   tolerances.coefficient_zero          = f_t{1e-9};
   tolerances.min_deduction_coefficient = f_t{1e-5};
+  tolerances.max_candidate_bound       = f_t{1e10};
   return tolerances;
 }
 
 // Serial reference for linear domain propagation with Jacobi rounds: each round
 // first computes all row activities, then derives every bound from the bounds at
 // the start of the round and applies the tightest candidate per variable.
-// Activities keep finite sums and infinite-term counts, so deductions follow
-// equations (4a)/(4b) without infinity - infinity; no state survives a round.
+// For a row beta_lower <= sum_k a_k x_k <= beta_upper and a_j > 0, the deductions are
+//   x_j >= (beta_lower - alpha_max) / a_j + u_j,  x_j <= (beta_upper - alpha_min) / a_j + l_j
+// with the sides swapped for a_j < 0 (full statement in the .cu). Activities keep finite sums
+// and infinite-term counts, so no deduction evaluates infinity - infinity; no state survives
+// a round.
 //
 // Requires valid host CSR with finite coefficients and unique variables per row.
 // Integer bounds are canonicalized with tolerant ceil/floor. Convergence means
@@ -55,6 +60,8 @@ propagation_tolerances_t<f_t> naive_propagation_tolerances(
 // - A row whose minimum (maximum) activity violates a side within the row tolerance is treated
 //   as having no slack on that side: its variables are pushed to the bounds that attain that
 //   activity, and the row is not reported infeasible.
+// - A candidate bound with magnitude above max_candidate_bound is discarded; a variable whose
+//   current bound is already above it can still be tightened by a smaller candidate.
 // - Only IEEE infinities count as infinite bounds.
 //
 // Deductions are reliable while the row activity divided by the coefficient of the bounded
@@ -78,20 +85,5 @@ class naive_domain_propagator_t {
   propagation_tolerances_t<f_t> tolerances_;
   bool infeasible_{false};
 };
-
-// Constructs a naive_domain_propagator_t and runs propagate(max_rounds).
-template <typename i_t, typename f_t>
-propagation_result_t propagate_domains_naive(
-  propagation_problem_t<i_t, f_t>& problem,
-  int max_rounds                           = naive_propagation_default_rounds,
-  propagation_tolerances_t<f_t> tolerances = naive_propagation_tolerances<f_t>());
-
-// Explicit scalar tolerance applies to the feasibility, integrality, bound-update and
-// fixed-variable roles, with no relative term. The coefficient thresholds are disabled, so
-// every nonzero coefficient is used.
-template <typename i_t, typename f_t>
-propagation_result_t propagate_domains_naive(propagation_problem_t<i_t, f_t>& problem,
-                                             int max_rounds,
-                                             f_t tolerance);
 
 }  // namespace cuopt::mathematical_optimization::mip

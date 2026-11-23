@@ -54,6 +54,11 @@ struct propagation_tolerances_t {
   // the row activity but derives no bound for its variable: dividing the rounding error of the
   // activity by a small coefficient can exceed the integrality tolerance. 0 disables.
   f_t min_deduction_coefficient{f_t{1e-5}};
+  // Naive propagator and CPU reference. A candidate bound with |bound| > max_candidate_bound is
+  // discarded before integer rounding and before it is merged with the current bound, mirroring
+  // the semi_continuous_big_m guard of bound_presolve_t (which instead checks the merged bound).
+  // Such bounds typically come from cancellation in rows with huge activities. 0 disables.
+  f_t max_candidate_bound{0};
 };
 
 enum class propagation_status_t { converged, infeasible, round_limit };

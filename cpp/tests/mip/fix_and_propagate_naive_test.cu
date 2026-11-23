@@ -29,10 +29,32 @@ namespace opt                  = cuopt::mathematical_optimization;
 namespace mip                  = opt::mip;
 using propagation_problem_t    = mip::propagation_problem_t<int, double>;
 using propagation_tolerances_t = mip::propagation_tolerances_t<double>;
-using mip::propagate_domains_naive;
 using mip::propagation_status_t;
 
 namespace {
+
+// Constructs a naive_domain_propagator_t and runs propagate(max_rounds).
+mip::propagation_result_t propagate_domains_naive(
+  propagation_problem_t& p,
+  int max_rounds                      = mip::naive_propagation_default_rounds,
+  propagation_tolerances_t tolerances = mip::naive_propagation_tolerances<double>())
+{
+  mip::naive_domain_propagator_t<int, double> propagator(p, tolerances);
+  return propagator.propagate(max_rounds);
+}
+
+// Explicit scalar tolerance applies to the feasibility, integrality, bound-update and
+// fixed-variable roles, with no relative term. The coefficient thresholds and the candidate
+// magnitude cap are disabled, so every nonzero coefficient and every candidate is used.
+mip::propagation_result_t propagate_domains_naive(propagation_problem_t& p,
+                                                  int max_rounds,
+                                                  double tolerance)
+{
+  propagation_tolerances_t tolerances{tolerance, 0.0, tolerance, tolerance};
+  tolerances.coefficient_zero          = 0.0;
+  tolerances.min_deduction_coefficient = 0.0;
+  return propagate_domains_naive(p, max_rounds, tolerances);
+}
 
 propagation_problem_t load_momentum1()
 {
@@ -257,7 +279,8 @@ TEST(NaiveDomainPropagation, UsesSingleInfiniteContributionOnlyForItsOwner)
   // Row 0: x1 + x2 + x3 >= 1 with x1, x2 in [0, 1] and x3 free. alpha_max has one
   // infinite term, owned by x3, so only x3 is tightened: x3 >= 1 - (1 + 1) = -1.
   // Row 1: w - y <= 3 with w in [5, 6] and y in [0, inf). alpha_min has one infinite
-  // term, -y at u_y = inf, so (4b) gives y >= (3 - 5) / -1 = 2; w is not tightened.
+  // term, -y at u_y = inf. It is y's own, so y >= (beta_upper - finite part of alpha_min) / a_y
+  // = (3 - 5) / -1 = 2; w is not tightened.
   propagation_problem_t p;
   p.offsets      = {0, 3, 5};
   p.variables    = {0, 1, 2, 3, 4};
@@ -396,6 +419,8 @@ TEST(NaiveDomainPropagation, DefaultTolerancesFollowSolverTolerances)
   EXPECT_EQ(tolerances.min_continuous_reduction, 0);
   EXPECT_EQ(tolerances.coefficient_zero, 1e-9);
   EXPECT_EQ(tolerances.min_deduction_coefficient, 1e-5);
+  EXPECT_EQ(tolerances.max_candidate_bound, 1e10);
+  EXPECT_EQ(propagation_tolerances_t{}.max_candidate_bound, 0);
 
   solver.absolute_tolerance    = 1e-4;
   solver.relative_tolerance    = 1e-7;
@@ -433,6 +458,45 @@ TEST(NaiveDomainPropagation, TreatsCoefficientBelowZeroToleranceAsAbsent)
   p                                  = original;
   ASSERT_EQ(propagate_domains_naive(p, -1, keep_all).status, propagation_status_t::converged);
   EXPECT_EQ(p.upper[1], 5);
+}
+
+TEST(NaiveDomainPropagation, DiscardsCandidatesAboveMaxCandidateBound)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  // -2e10 <= x <= 2e10 with x free: both candidates exceed the 1e10 cap and are discarded.
+  propagation_problem_t original;
+  original.offsets      = {0, 1};
+  original.variables    = {0};
+  original.coefficients = {1};
+  original.row_lower    = {-2e10};
+  original.row_upper    = {2e10};
+  original.lower        = {-inf};
+  original.upper        = {inf};
+  original.types        = {opt::var_t::CONTINUOUS};
+  auto p                = original;
+  ASSERT_EQ(propagate_domains_naive(p).status, propagation_status_t::converged);
+  EXPECT_EQ(p.lower[0], -inf);
+  EXPECT_EQ(p.upper[0], inf);
+
+  // With the cap disabled the same row tightens x.
+  auto uncapped                = mip::naive_propagation_tolerances<double>();
+  uncapped.max_candidate_bound = 0;
+  p                            = original;
+  ASSERT_EQ(propagate_domains_naive(p, -1, uncapped).status, propagation_status_t::converged);
+  EXPECT_EQ(p.lower[0], -2e10);
+  EXPECT_EQ(p.upper[0], 2e10);
+
+  // Only the candidate is checked: a free variable and a variable whose current bound already
+  // exceeds the cap are both tightened by a candidate below it.
+  for (double upper : {inf, 1e12}) {
+    p           = original;
+    p.row_lower = {-5e9};
+    p.row_upper = {5e9};
+    p.upper     = {upper};
+    ASSERT_EQ(propagate_domains_naive(p).status, propagation_status_t::converged);
+    EXPECT_EQ(p.lower[0], -5e9);
+    EXPECT_EQ(p.upper[0], 5e9);
+  }
 }
 
 TEST(NaiveDomainPropagation, SmallCoefficientCountsInActivityButDerivesNoBound)

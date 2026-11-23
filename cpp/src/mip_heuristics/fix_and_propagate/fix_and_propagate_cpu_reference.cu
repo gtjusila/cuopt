@@ -186,7 +186,8 @@ class domain_propagator_t {
         const f_t residual_max =
           std::isfinite(p_.row_lower[row]) ? residual(row, k, true) : infinity();
         f_t lower = p_.lower[v], upper = p_.upper[v];
-        if (std::isfinite(p_.row_lower[row]) && std::isfinite(residual_max)) {
+        if (std::isfinite(p_.row_lower[row]) && std::isfinite(residual_max) &&
+            !exceeds_candidate_cap((p_.row_lower[row] - residual_max) / a)) {
           const f_t candidate = (p_.row_lower[row] - residual_max) / a;
           if (a > 0) {
             lower = std::max(lower, candidate);
@@ -194,7 +195,8 @@ class domain_propagator_t {
             upper = std::min(upper, candidate);
           }
         }
-        if (std::isfinite(p_.row_upper[row]) && std::isfinite(residual_min)) {
+        if (std::isfinite(p_.row_upper[row]) && std::isfinite(residual_min) &&
+            !exceeds_candidate_cap((p_.row_upper[row] - residual_min) / a)) {
           const f_t candidate = (p_.row_upper[row] - residual_min) / a;
           if (a > 0) {
             upper = std::min(upper, candidate);
@@ -225,6 +227,13 @@ class domain_propagator_t {
 
  private:
   static f_t infinity() { return std::numeric_limits<f_t>::infinity(); }
+
+  // Only the raw candidate is checked, so a current bound above the cap can still be tightened.
+  bool exceeds_candidate_cap(f_t candidate) const
+  {
+    return tolerances_.max_candidate_bound > 0 &&
+           std::abs(candidate) > tolerances_.max_candidate_bound;
+  }
 
   void enqueue(int row, int round)
   {
@@ -363,7 +372,8 @@ propagation_result_t propagate_domains_cpu(propagation_problem_t<i_t, f_t>& p,
   cuopt_expects(std::isfinite(tolerances.absolute) && tolerances.absolute >= 0 &&
                   std::isfinite(tolerances.relative) && tolerances.relative >= 0 &&
                   std::isfinite(tolerances.integrality) && tolerances.integrality >= 0 &&
-                  std::isfinite(tolerances.bound_update) && tolerances.bound_update >= 0,
+                  std::isfinite(tolerances.bound_update) && tolerances.bound_update >= 0 &&
+                  tolerances.max_candidate_bound >= 0,
                 error_type_t::ValidationError,
                 "Invalid propagation tolerance");
   cuopt_expects(tolerances.min_continuous_reduction == 0,
