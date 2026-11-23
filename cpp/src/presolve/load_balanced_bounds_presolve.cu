@@ -72,6 +72,14 @@ load_balanced_bounds_presolve_t<i_t, f_t>::load_balanced_bounds_presolve_t(
     warp_vars_offsets(0, problem_.handle_ptr->get_stream()),
     warp_vars_id_offsets(0, problem_.handle_ptr->get_stream())
 {
+  const auto valid_override = [](const std::optional<f_t>& value) {
+    return !value || (std::isfinite(*value) && *value >= 0);
+  };
+  cuopt_expects(valid_override(settings.bound_update_tolerance) &&
+                  valid_override(settings.zero_tolerance) &&
+                  settings.min_continuous_reduction >= 0 && settings.min_continuous_reduction <= 1,
+                error_type_t::ValidationError,
+                "Invalid load-balanced bound update settings");
   setup(problem_);
 }
 
@@ -303,6 +311,10 @@ load_balanced_bounds_presolve_t<i_t, f_t>::get_bounds_update_view(
   v.bounds_changed = bounds_changed.data();
   v.nnz            = pb.nnz;
   v.tolerances     = pb.tolerances;
+  v.bound_update_tolerance =
+    settings.bound_update_tolerance.value_or(f_t{1000} * pb.tolerances.absolute_tolerance);
+  v.zero_tolerance = settings.zero_tolerance.value_or(pb.tolerances.integrality_tolerance);
+  v.min_continuous_reduction = settings.min_continuous_reduction;
   return v;
 }
 

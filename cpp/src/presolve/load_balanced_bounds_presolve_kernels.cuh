@@ -412,13 +412,15 @@ template <typename f_t2, typename bounds_update_view_t>
 inline __device__ void write_updated_bounds(
   f_t2* ptr, bool is_int, bounds_update_view_t view, f_t2 bounds, f_t2 old_bounds)
 {
-  auto threshold = 1e3 * view.tolerances.absolute_tolerance;
+  auto threshold = view.bound_update_tolerance;
   if (is_int) {
     bounds.x = ceil(bounds.x - view.tolerances.integrality_tolerance);
     bounds.y = floor(bounds.y + view.tolerances.integrality_tolerance);
+  } else if (view.min_continuous_reduction > 0) {
+    threshold = max(threshold, view.min_continuous_reduction * (old_bounds.y - old_bounds.x));
   }
-  auto lb_updated = (fabs(bounds.x - old_bounds.x) > threshold);
-  auto ub_updated = (fabs(bounds.y - old_bounds.y) > threshold);
+  auto lb_updated = (bounds.x - old_bounds.x > threshold);
+  auto ub_updated = (old_bounds.y - bounds.y > threshold);
 
   if (lb_updated) { old_bounds.x = bounds.x; }
   if (ub_updated) { old_bounds.y = bounds.y; }
@@ -452,7 +454,7 @@ __global__ __launch_bounds__(BDIM) void lb_upd_bnd_heavy_kernel(
 
   // if it is a set variable then don't propagate the bound
   // consider continuous vars as set if their bounds cross or equal
-  if (old_bounds.x + view.tolerances.integrality_tolerance >= old_bounds.y) {
+  if (old_bounds.x + view.zero_tolerance >= old_bounds.y) {
     tmp_bnd[blockIdx.x] = old_bounds;
     return;
   }
@@ -511,7 +513,7 @@ __global__ void lb_upd_bnd_block_kernel(i_t id_range_beg, bounds_update_view_t v
 
   // if it is a set variable then don't propagate the bound
   // consider continuous vars as set if their bounds cross or equal
-  if (old_bounds.x + view.tolerances.integrality_tolerance >= old_bounds.y) { return; }
+  if (old_bounds.x + view.zero_tolerance >= old_bounds.y) { return; }
   auto bounds =
     update_bounds<i_t, f_t, f_t2, BDIM>(view, threadIdx.x, item_off_beg, item_off_end, old_bounds);
 
@@ -555,7 +557,7 @@ __global__ void lb_upd_bnd_sub_warp_kernel(i_t id_range_beg, i_t id_range_end, a
   if (idx < id_range_end) {
     // if it is a set variable then don't propagate the bound
     // consider continuous vars as set if their bounds cross or equal
-    if (old_bounds.x + view.tolerances.integrality_tolerance >= old_bounds.y) { head_flag = 0; }
+    if (old_bounds.x + view.zero_tolerance >= old_bounds.y) { head_flag = 0; }
 
     i_t item_off_beg = view.offsets[idx];
     i_t item_off_end = view.offsets[idx + 1];
@@ -605,7 +607,7 @@ __device__ void upd_bnd_sub_warp(i_t id_warp_beg, i_t id_range_end, bounds_updat
   if (idx < id_range_end) {
     // if it is a set variable then don't propagate the bound
     // consider continuous vars as set if their bounds cross or equal
-    if (old_bounds.x + view.tolerances.integrality_tolerance >= old_bounds.y) { head_flag = 0; }
+    if (old_bounds.x + view.zero_tolerance >= old_bounds.y) { head_flag = 0; }
 
     i_t item_off_beg = view.offsets[idx];
     i_t item_off_end = view.offsets[idx + 1];

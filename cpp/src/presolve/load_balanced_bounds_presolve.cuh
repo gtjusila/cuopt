@@ -17,6 +17,8 @@
 
 #include <utilities/timer.hpp>
 
+#include <optional>
+
 #include "load_balanced_partition_helpers.cuh"
 #include "utils.cuh"
 
@@ -142,6 +144,15 @@ class load_balanced_bounds_presolve_t {
   struct settings_t {
     f_t time_limit{60.0};
     i_t iteration_limit{std::numeric_limits<i_t>::max()};
+    // Optional bound-update overrides, read at construction (CUDA graphs capture them).
+    // Feasibility and integrality tolerances come from the problem's tolerances.
+    // Minimum improvement for a bound to be stored; unset uses 1e3 * absolute_tolerance.
+    std::optional<f_t> bound_update_tolerance;
+    // Domain width below which a variable is treated as fixed; unset uses
+    // integrality_tolerance.
+    std::optional<f_t> zero_tolerance;
+    // Continuous updates must also exceed this fraction of the domain width; 0 disables.
+    f_t min_continuous_reduction{0};
   };
 
   load_balanced_bounds_presolve_t(const load_balanced_problem_t<i_t, f_t>& problem,
@@ -197,6 +208,9 @@ class load_balanced_bounds_presolve_t {
     i_t* bounds_changed;
     i_t nnz;
     typename mip_solver_settings_t<i_t, f_t>::tolerances_t tolerances;
+    f_t bound_update_tolerance;
+    f_t zero_tolerance;
+    f_t min_continuous_reduction;
   };
 
   activity_view_t get_activity_view(const load_balanced_problem_t<i_t, f_t>& pb);

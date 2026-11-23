@@ -46,8 +46,19 @@ template <typename i_t, typename f_t>
 void fix_and_propagate_t<i_t, f_t>::run()
 {
   raft::device_setter guard(device_id_);
+  // Use fp_fom's tolerances and minimum continuous-domain reduction for this heuristic.
+  // Feasibility and integrality live on this heuristic's own copy of the problem, so the
+  // shared propagator and its other callers keep their defaults.
   load_balanced_problem_t<i_t, f_t> lb_problem(*problem);
-  load_balanced_bounds_presolve_t<i_t, f_t> propagation(lb_problem);
+  lb_problem.tolerances.absolute_tolerance    = f_t{1e-5};
+  lb_problem.tolerances.relative_tolerance    = f_t{0};
+  lb_problem.tolerances.integrality_tolerance = f_t{1e-5};
+  using propagator_t                          = load_balanced_bounds_presolve_t<i_t, f_t>;
+  typename propagator_t::settings_t settings;
+  settings.bound_update_tolerance   = f_t{1e-5};
+  settings.zero_tolerance           = f_t{1e-9};
+  settings.min_continuous_reduction = f_t{0.1};
+  propagator_t propagation(lb_problem, settings);
   const auto termination = propagation.solve();
   raft::copy(d_bounds_.data(),
              propagation.vars_bnd.data(),
@@ -55,9 +66,9 @@ void fix_and_propagate_t<i_t, f_t>::run()
              problem->handle_ptr->get_stream());
   problem->handle_ptr->sync_stream();
   CUOPT_LOG_INFO(
-    "[Fix and propagate] Initial propagation: termination %d, "
+    "[Fix and propagate] Initial propagation: termination %s, "
     "infeasible constraints %d, rounds %d",
-    static_cast<int>(termination),
+    termination_criterion_to_string(termination),
     propagation.infeas_constraints_count,
     propagation.solve_iter);
 }

@@ -7,10 +7,14 @@
 #include <cuopt/mathematical_optimization/solve.hpp>
 #include <cuopt/mathematical_optimization/utilities/internals.hpp>
 #include <mip_heuristics/fix_and_propagate/fix_and_propagate_cpu_reference.cuh>
+#include <mip_heuristics/problem/load_balanced_problem.cuh>
 #include <mip_heuristics/solution/solution.cuh>
 #include <mip_heuristics/solver_context.cuh>
 #include <pdlp/utilities/problem_checking.cuh>
+#include <presolve/bounds_presolve.cuh>
+#include <presolve/load_balanced_bounds_presolve.cuh>
 #include <utilities/common_utils.hpp>
+#include <utilities/copy_helpers.hpp>
 
 #include <raft/core/handle.hpp>
 
@@ -388,6 +392,63 @@ TEST_F(FixAndPropagateTest, StopsAtFirstFeasibleChainAssignment)
   EXPECT_DOUBLE_EQ(result.passes[0].objective, 1);
   EXPECT_EQ(solution_->get_host_assignment(), (std::vector<double>{1, 0, 0}));
   EXPECT_TRUE(solution_->get_feasible());
+}
+
+// Row 0: x1 + x2 + x3 >= 1, x1, x2 in [0, 1], x3 free: only x3 tightens, to x3 >= -1.
+// Row 1: w - y <= 3, w in [5, 6], y in [0, inf): only y tightens, to y >= 2.
+// Same instance as NaiveDomainPropagation.UsesSingleInfiniteContributionOnlyForItsOwner.
+TEST(GpuDomainPropagation, UsesSingleInfiniteContributionOnlyForItsOwner)
+{
+  const double inf = std::numeric_limits<double>::infinity();
+  raft::handle_t handle;
+  opt::optimization_problem_t<int, double> op_problem(&handle);
+  const std::vector<double> coefficients{1, 1, 1, 1, -1};
+  const std::vector<int> columns{0, 1, 2, 3, 4}, offsets{0, 3, 5};
+  const std::vector<double> row_lower{1, -inf}, row_upper{inf, 3};
+  const std::vector<double> lower{0, 0, -inf, 5, 0}, upper{1, 1, inf, 6, inf};
+  const std::vector<double> objective(5, 0);
+  const std::vector<opt::var_t> types(5, opt::var_t::CONTINUOUS);
+  op_problem.set_csr_constraint_matrix(coefficients.data(),
+                                       coefficients.size(),
+                                       columns.data(),
+                                       columns.size(),
+                                       offsets.data(),
+                                       offsets.size());
+  op_problem.set_constraint_lower_bounds(row_lower.data(), row_lower.size());
+  op_problem.set_constraint_upper_bounds(row_upper.data(), row_upper.size());
+  op_problem.set_variable_lower_bounds(lower.data(), lower.size());
+  op_problem.set_variable_upper_bounds(upper.data(), upper.size());
+  op_problem.set_variable_types(types.data(), types.size());
+  op_problem.set_objective_coefficients(objective.data(), objective.size());
+  mip::problem_t<int, double> problem(op_problem);
+  const auto stream = handle.get_stream();
+
+  const std::vector<double> expected_lower{0, 0, -1, 5, 2}, expected_upper{1, 1, inf, 6, inf};
+
+  {
+    SCOPED_TRACE("load_balanced_bounds_presolve_t");
+    mip::load_balanced_problem_t<int, double> lb_problem(problem);
+    mip::load_balanced_bounds_presolve_t<int, double> propagation(lb_problem);
+    propagation.solve();
+    const auto bounds = host_copy(propagation.vars_bnd, stream);
+    for (int v = 0; v < 5; ++v) {
+      SCOPED_TRACE(v);
+      EXPECT_EQ(bounds[2 * v], expected_lower[v]);
+      EXPECT_EQ(bounds[2 * v + 1], expected_upper[v]);
+    }
+  }
+
+  {
+    SCOPED_TRACE("bound_presolve_t");
+    opt::mip_solver_settings_t<int, double> settings;
+    mip::mip_solver_context_t<int, double> context(&handle, &problem, settings);
+    mip::bound_presolve_t<int, double> propagation(context);
+    propagation.solve(problem);
+    rmm::device_uvector<double> new_lower(5, stream), new_upper(5, stream);
+    propagation.set_updated_bounds(&handle, make_span(new_lower), make_span(new_upper));
+    EXPECT_EQ(host_copy(new_lower, stream), expected_lower);
+    EXPECT_EQ(host_copy(new_upper, stream), expected_upper);
+  }
 }
 
 TEST(FixAndPropagateHeuristic, RetainsAncestorsAndBacktracksAfterPropagationFailure)
