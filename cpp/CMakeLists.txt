@@ -1676,6 +1676,56 @@ if (BUILD_MIP_BENCHMARKS AND NOT BUILD_LP_ONLY)
             "${dejavu_SOURCE_DIR}"
     )
 
+    # Naive domain propagation timing benchmark
+    add_executable(solve_naive_propagation ../benchmarks/linear_programming/cuopt/run_naive_propagation.cu)
+    set_target_properties(solve_naive_propagation PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+    target_compile_options(solve_naive_propagation
+            PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUOPT_CXX_FLAGS}>"
+            "$<$<COMPILE_LANGUAGE:CUDA>:${CUOPT_CUDA_FLAGS}>"
+            "$<$<COMPILE_LANGUAGE:CUDA>:-fopenmp>"
+    )
+    target_link_libraries(solve_naive_propagation
+            PUBLIC
+            cuopt_static
+            OpenMP::OpenMP_CXX
+            OpenMP::OpenMP_CUDA
+    )
+    target_include_directories(solve_naive_propagation
+            PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${papilo_SOURCE_DIR}/src"
+            "${papilo_BINARY_DIR}"
+    )
+    target_include_directories(solve_naive_propagation SYSTEM PRIVATE
+            "${pslp_SOURCE_DIR}/include"
+            "${dejavu_SOURCE_DIR}"
+    )
+
+    # bound_presolve_t infeasibility diagnosis against the naive propagator
+    add_executable(diagnose_bp_infeasible ../benchmarks/linear_programming/cuopt/diagnose_bp_infeasible.cu)
+    set_target_properties(diagnose_bp_infeasible PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+    target_compile_options(diagnose_bp_infeasible
+            PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUOPT_CXX_FLAGS}>"
+            "$<$<COMPILE_LANGUAGE:CUDA>:${CUOPT_CUDA_FLAGS}>"
+            "$<$<COMPILE_LANGUAGE:CUDA>:-fopenmp>"
+    )
+    target_link_libraries(diagnose_bp_infeasible
+            PUBLIC
+            cuopt_static
+            OpenMP::OpenMP_CXX
+            OpenMP::OpenMP_CUDA
+    )
+    target_include_directories(diagnose_bp_infeasible
+            PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${papilo_SOURCE_DIR}/src"
+            "${papilo_BINARY_DIR}"
+    )
+    target_include_directories(diagnose_bp_infeasible SYSTEM PRIVATE
+            "${pslp_SOURCE_DIR}/include"
+            "${dejavu_SOURCE_DIR}"
+    )
+
 endif ()
 
 option(BUILD_LP_BENCHMARKS "Build LP benchmarks" OFF)
