@@ -126,9 +126,11 @@ std::optional<f_t> naive_candidate(row_side_t side,
   }
   // No infinite term: every variable gets a candidate. beta - activity_finite is the slack of
   // the whole row; a row the check accepted within tolerance has none left.
-  f_t slack = beta_side - activity_finite;
-  slack     = side == row_side_t::upper ? std::max(slack, f_t{0}) : std::min(slack, f_t{0});
-  return slack / coeff + own_bound;
+  const f_t slack = beta_side - activity_finite;
+  if (side == row_side_t::upper ? slack <= 0 : slack >= 0) { return own_bound; }
+  // Subtract the own term before solving for x_j: when it dominates the activity the subtraction
+  // is exact, while slack / coeff + own_bound would lose the row side to rounding.
+  return (beta_side - (activity_finite - coeff * own_bound)) / coeff;
 }
 
 // Throws a ValidationError unless every tolerance is finite and nonnegative,

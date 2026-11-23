@@ -312,6 +312,26 @@ TEST(NaiveDomainPropagation, PreservesSmallResidualUnderCancellation)
   EXPECT_DOUBLE_EQ(p.upper[1], 1);
 }
 
+TEST(NaiveDomainPropagation, KeepsResidualPrecisionWithDominantOwnTerm)
+{
+  // x + y <= 1 with x in [-2^54, 10] and y in [0, 1]. The minimum activity is dominated by x's
+  // own term, so x <= 1 must not lose the 1 to rounding (1 + 2^54 - 2^54 would give x <= 0).
+  const double big = std::ldexp(1.0, 54);
+  const double inf = std::numeric_limits<double>::infinity();
+  propagation_problem_t p;
+  p.offsets      = {0, 2};
+  p.variables    = {0, 1};
+  p.coefficients = {1, 1};
+  p.row_lower    = {-inf};
+  p.row_upper    = {1};
+  p.lower        = {-big, 0};
+  p.upper        = {10, 1};
+  p.types.assign(2, opt::var_t::CONTINUOUS);
+  ASSERT_EQ(propagate_domains_naive(p).status, propagation_status_t::converged);
+  EXPECT_EQ(p.lower, (std::vector<double>{-big, 0}));
+  EXPECT_EQ(p.upper, (std::vector<double>{1, 1}));
+}
+
 TEST(NaiveDomainPropagation, RoundsIntegerCandidatesAndReconcilesToleratedCrossings)
 {
   propagation_problem_t p;
