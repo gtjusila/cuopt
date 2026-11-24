@@ -1701,6 +1701,56 @@ if (BUILD_MIP_BENCHMARKS AND NOT BUILD_LP_ONLY)
             "${dejavu_SOURCE_DIR}"
     )
 
+    # LP-relaxation fractionality after bound_presolve_t propagation
+    add_executable(lp_fractionality ../benchmarks/linear_programming/cuopt/run_lp_fractionality.cu)
+    set_target_properties(lp_fractionality PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+    target_compile_options(lp_fractionality
+            PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUOPT_CXX_FLAGS}>"
+            "$<$<COMPILE_LANGUAGE:CUDA>:${CUOPT_CUDA_FLAGS}>"
+            "$<$<COMPILE_LANGUAGE:CUDA>:-fopenmp>"
+    )
+    target_link_libraries(lp_fractionality
+            PUBLIC
+            cuopt_static
+            OpenMP::OpenMP_CXX
+            OpenMP::OpenMP_CUDA
+    )
+    target_include_directories(lp_fractionality
+            PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${papilo_SOURCE_DIR}/src"
+            "${papilo_BINARY_DIR}"
+    )
+    target_include_directories(lp_fractionality SYSTEM PRIVATE
+            "${pslp_SOURCE_DIR}/include"
+            "${dejavu_SOURCE_DIR}"
+    )
+
+    # Matrix entries touched when probing binaries after bound_presolve_t propagation
+    add_executable(probing_touches ../benchmarks/linear_programming/cuopt/run_probing_touches.cu)
+    set_target_properties(probing_touches PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+    target_compile_options(probing_touches
+            PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUOPT_CXX_FLAGS}>"
+            "$<$<COMPILE_LANGUAGE:CUDA>:${CUOPT_CUDA_FLAGS}>"
+            "$<$<COMPILE_LANGUAGE:CUDA>:-fopenmp>"
+    )
+    target_link_libraries(probing_touches
+            PUBLIC
+            cuopt_static
+            OpenMP::OpenMP_CXX
+            OpenMP::OpenMP_CUDA
+    )
+    target_include_directories(probing_touches
+            PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${papilo_SOURCE_DIR}/src"
+            "${papilo_BINARY_DIR}"
+    )
+    target_include_directories(probing_touches SYSTEM PRIVATE
+            "${pslp_SOURCE_DIR}/include"
+            "${dejavu_SOURCE_DIR}"
+    )
+
     # bound_presolve_t infeasibility diagnosis against the naive propagator
     add_executable(diagnose_bp_infeasible ../benchmarks/linear_programming/cuopt/diagnose_bp_infeasible.cu)
     set_target_properties(diagnose_bp_infeasible PROPERTIES CXX_SCAN_FOR_MODULES OFF)
