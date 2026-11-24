@@ -5,6 +5,8 @@
  */
 /* clang-format on */
 
+// FIX_AND_PROPAGATE_EXPERIMENT: research code of the fix-and-propagate branch, not for production.
+
 // Test harness for the probing use case: from a propagated root, fix one binary, propagate,
 // return to the root, repeat. Every strategy (probing/probing_strategy.hpp) evaluates the same
 // fixings from the same root; the harness reports the time each one takes.

@@ -13,7 +13,7 @@
 #include <mip_heuristics/problem/problem.cuh>
 #include <utilities/type_2.hpp>
 
-#include "propagation_rules.cuh"
+#include "propagation_rules.cuh"  // FIX_AND_PROPAGATE_EXPERIMENT
 
 #include <limits>
 
@@ -24,7 +24,8 @@ struct bounds_update_data_t {
   using f_t2 = typename type_2<f_t>::type;
 
   rmm::device_scalar<i_t> bounds_changed;
-  // Set to 1 by the kernels when a row cannot be satisfied or a variable's new bounds cross.
+  // FIX_AND_PROPAGATE_EXPERIMENT: set to 1 by the kernels when a row cannot be satisfied or a
+  // variable's new bounds cross.
   rmm::device_scalar<i_t> infeasible;
   rmm::device_uvector<f_t2> min_activity;
   rmm::device_uvector<f_t2> max_activity;

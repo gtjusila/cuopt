@@ -5,6 +5,8 @@
  */
 /* clang-format on */
 
+// FIX_AND_PROPAGATE_EXPERIMENT: research code of the fix-and-propagate branch, not for production.
+
 #pragma once
 
 // Post-processing after an initial bound propagation, for the benchmark runners.

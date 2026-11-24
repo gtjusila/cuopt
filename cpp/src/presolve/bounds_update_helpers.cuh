@@ -16,7 +16,8 @@
 
 namespace cuopt::mathematical_optimization::mip {
 
-// The numerical rules (activity terms, bound candidates, thresholds) are in propagation_rules.cuh.
+// FIX_AND_PROPAGATE_EXPERIMENT: the numerical rules (activity terms, bound candidates, thresholds)
+// are the naive propagator's, in propagation_rules.cuh. Not for production.
 
 // Solver tolerances in the form the rules take.
 template <typename i_t, typename f_t>
@@ -29,6 +30,7 @@ inline __device__ propagation_tolerances_view_t<f_t> rule_tolerances(
           candidate_bound_scale};
 }
 
+// FIX_AND_PROPAGATE_EXPERIMENT: stop at an infeasible row.
 // Raises the infeasible flag of upd when the row cannot be satisfied.
 template <typename i_t, typename f_t, typename f_t2>
 inline __device__ void flag_infeasible_row(typename problem_t<i_t, f_t>::view_t pb,
@@ -69,7 +71,7 @@ __global__ void calc_activity_kernel(typename problem_t<i_t, f_t>::view_t pb,
   for (i_t i = threadIdx.x; i < cnst_degree; i += blockDim.x) {
     auto coeff   = pb.coefficients[cnst_offset + i];
     auto var_idx = pb.variables[cnst_offset + i];
-    if (!is_in_activity(coeff)) { continue; }
+    if (!is_in_activity(coeff)) { continue; }  // FIX_AND_PROPAGATE_EXPERIMENT
     if (changed_0) {
       auto var_lb_0 = upd_0.lb[var_idx];
       auto var_ub_0 = upd_0.ub[var_idx];
@@ -136,7 +138,7 @@ __global__ void calc_activity_kernel(typename problem_t<i_t, f_t>::view_t pb,
   for (i_t i = threadIdx.x; i < cnst_degree; i += blockDim.x) {
     auto coeff   = pb.coefficients[cnst_offset + i];
     auto var_idx = pb.variables[cnst_offset + i];
-    if (!is_in_activity(coeff)) { continue; }
+    if (!is_in_activity(coeff)) { continue; }  // FIX_AND_PROPAGATE_EXPERIMENT
     auto var_lb = upd.lb[var_idx];
     auto var_ub = upd.ub[var_idx];
     add_activity_term(min_act, min_act_of_var(coeff, var_lb, var_ub));
@@ -182,6 +184,7 @@ inline __device__ bool check_redundancy(
   return (min_a > cnst_lb + eps) && (max_a < cnst_ub - eps);
 }
 
+// FIX_AND_PROPAGATE_EXPERIMENT: candidates follow propagation_rules.cuh.
 // Tightens bnd with the candidates of constraint cnst_idx for a variable with coefficient coeff.
 template <typename i_t, typename f_t>
 inline __device__ thrust::pair<f_t, f_t> update_bounds_per_cnst(
@@ -206,6 +209,7 @@ inline __device__ thrust::pair<f_t, f_t> update_bounds_per_cnst(
                                     old_bnd);
 }
 
+// FIX_AND_PROPAGATE_EXPERIMENT: update threshold and crossing check follow propagation_rules.cuh.
 // Stores the candidate bounds that pass the update threshold and returns whether one was stored.
 // Candidates that cross raise the infeasible flag and store nothing.
 template <typename i_t, typename f_t>
@@ -349,7 +353,7 @@ __global__ void update_bounds_kernel(typename problem_t<i_t, f_t>::view_t pb,
 
   auto old_bnd = thrust::make_pair(upd.lb[var_idx], upd.ub[var_idx]);
 
-  // a fixed variable gets no new bound
+  // FIX_AND_PROPAGATE_EXPERIMENT: a fixed variable (width below 1e-9) gets no new bound
   auto skip = is_fixed(thrust::get<0>(old_bnd), thrust::get<1>(old_bnd));
   if (skip) {
     return;
@@ -374,7 +378,7 @@ __global__ void update_bounds_kernel(typename problem_t<i_t, f_t>::view_t pb,
   auto old_bnd_0 = thrust::make_pair(upd_0.lb[var_idx], upd_0.ub[var_idx]);
   auto old_bnd_1 = thrust::make_pair(upd_1.lb[var_idx], upd_1.ub[var_idx]);
 
-  // a fixed variable gets no new bound
+  // FIX_AND_PROPAGATE_EXPERIMENT: a fixed variable (width below 1e-9) gets no new bound
   auto skip_0 = is_fixed(thrust::get<0>(old_bnd_0), thrust::get<1>(old_bnd_0));
   auto skip_1 = is_fixed(thrust::get<0>(old_bnd_1), thrust::get<1>(old_bnd_1));
   if (skip_0 && skip_1) {

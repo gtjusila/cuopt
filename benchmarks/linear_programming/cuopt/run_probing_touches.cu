@@ -5,6 +5,8 @@
  */
 /* clang-format on */
 
+// FIX_AND_PROPAGATE_EXPERIMENT: research code of the fix-and-propagate branch, not for production.
+
 // Measures how many constraint-matrix entries propagation has to re-evaluate after fixing one
 // binary variable.
 //

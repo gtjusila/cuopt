@@ -185,7 +185,8 @@ termination_criterion_t bound_presolve_t<i_t, f_t>::bound_update_loop(problem_t<
       break;
     }
     const bool bounds_updated = calculate_bounds_update(pb);
-    // Propagation stops at a row that cannot be satisfied or a variable whose new bounds cross.
+    // FIX_AND_PROPAGATE_EXPERIMENT: propagation stops at a row that cannot be satisfied or a
+    // variable whose new bounds cross.
     infeasible = upd.infeasible.value(pb.handle_ptr->get_stream()) != 0;
     if (infeasible) {
       criteria = termination_criterion_t::CONVERGENCE;
@@ -203,7 +204,8 @@ termination_criterion_t bound_presolve_t<i_t, f_t>::bound_update_loop(problem_t<
   }
   pb.handle_ptr->sync_stream();
   calculate_infeasible_redundant_constraints(pb);
-  // Crossing bounds leave no infeasible row behind; callers read infeas_constraints_count.
+  // FIX_AND_PROPAGATE_EXPERIMENT: crossing bounds leave no infeasible row behind; callers read
+  // infeas_constraints_count.
   if (infeasible) { infeas_constraints_count = std::max(infeas_constraints_count, i_t(1)); }
   solve_iter = iter;
 

@@ -5,6 +5,8 @@
  */
 /* clang-format on */
 
+// FIX_AND_PROPAGATE_EXPERIMENT: research code of the fix-and-propagate branch, not for production.
+
 // Counts the rounding subproblems of the LP relaxation after bound propagation.
 // For each raw MPS instance: tighten bounds with bound_presolve_t, solve the LP relaxation with
 // PDLP (relative tolerance 1e-4, no crossover, no presolve), count the integer variables whose

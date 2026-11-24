@@ -298,8 +298,8 @@ termination_criterion_t multi_probe_t<i_t, f_t>::bound_update_loop(problem_t<i_t
     const bool active_0 = !skip_0;
     const bool active_1 = !skip_1;
     calculate_bounds_update(pb, handle_ptr);
-    // A probe stops at a row that cannot be satisfied or a variable whose new bounds cross; the
-    // other probe continues.
+    // FIX_AND_PROPAGATE_EXPERIMENT: a probe stops at a row that cannot be satisfied or a variable
+    // whose new bounds cross; the other probe continues.
     if (active_0 && upd_0.infeasible.value(handle_ptr->get_stream()) != 0) {
       infeasible_0 = true;
       skip_0       = true;
@@ -330,7 +330,8 @@ termination_criterion_t multi_probe_t<i_t, f_t>::bound_update_loop(problem_t<i_t
     upd_1.init_changed_constraints(handle_ptr);
     calculate_activity(pb, handle_ptr);
     constraint_stats(pb, handle_ptr);
-    // Crossing bounds leave no infeasible row behind; callers read the infeasible counts.
+    // FIX_AND_PROPAGATE_EXPERIMENT: crossing bounds leave no infeasible row behind; callers read
+    // the infeasible counts.
     if (infeasible_0) { infeas_constraints_count_0 = std::max(infeas_constraints_count_0, i_t(1)); }
     if (infeasible_1) { infeas_constraints_count_1 = std::max(infeas_constraints_count_1, i_t(1)); }
   }

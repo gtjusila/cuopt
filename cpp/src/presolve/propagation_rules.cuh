@@ -5,6 +5,8 @@
  */
 /* clang-format on */
 
+// FIX_AND_PROPAGATE_EXPERIMENT: research code of the fix-and-propagate branch, not for production.
+
 #pragma once
 
 // Numerical rules of linear bound propagation on the GPU, shared by bound_presolve_t,
