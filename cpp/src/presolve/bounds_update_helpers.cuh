@@ -16,46 +16,37 @@
 
 namespace cuopt::mathematical_optimization::mip {
 
-// Activity calculation
+// The numerical rules (activity terms, bound candidates, thresholds) are in propagation_rules.cuh.
 
-template <typename f_t>
-inline __device__ f_t min_act_of_var(f_t coeff, f_t var_lb, f_t var_ub)
+// Solver tolerances in the form the rules take.
+template <typename i_t, typename f_t>
+inline __device__ propagation_tolerances_view_t<f_t> rule_tolerances(
+  const typename problem_t<i_t, f_t>::view_t& pb, f_t candidate_bound_scale)
 {
-  return (coeff < 0.) ? coeff * var_ub : coeff * var_lb;
+  return {pb.tolerances.absolute_tolerance,
+          pb.tolerances.relative_tolerance,
+          pb.tolerances.integrality_tolerance,
+          candidate_bound_scale};
 }
 
-template <typename f_t>
-inline __device__ f_t max_act_of_var(f_t coeff, f_t var_lb, f_t var_ub)
+// Raises the infeasible flag of upd when the row cannot be satisfied.
+template <typename i_t, typename f_t, typename f_t2>
+inline __device__ void flag_infeasible_row(typename problem_t<i_t, f_t>::view_t pb,
+                                           typename bounds_update_data_t<i_t, f_t>::view_t upd,
+                                           i_t cnst_idx,
+                                           f_t2 min_act,
+                                           f_t2 max_act)
 {
-  return (coeff < 0.) ? coeff * var_lb : coeff * var_ub;
-}
-
-template <typename f_t, typename f_t2>
-inline __device__ void add_activity_term(f_t2& activity, f_t term)
-{
-  if (isinf(term)) {
-    activity.y += 1;
-  } else if (!isnan(term)) {
-    activity.x += term;
+  const f_t cnst_lb       = pb.constraint_lower_bounds[cnst_idx];
+  const f_t cnst_ub       = pb.constraint_upper_bounds[cnst_idx];
+  const f_t row_tolerance = get_cstr_tolerance<i_t, f_t>(
+    cnst_lb, cnst_ub, pb.tolerances.absolute_tolerance, pb.tolerances.relative_tolerance);
+  if (is_row_infeasible(min_act, max_act, cnst_lb, cnst_ub, row_tolerance)) {
+    atomicExch(upd.infeasible, 1);
   }
 }
 
-template <typename f_t>
-inline __device__ bool accept_candidate_bound_update(f_t bound,
-                                                     f_t abs_tol,
-                                                     f_t candidate_bound_scale)
-{
-  return abs(bound) * candidate_bound_scale <= abs_tol;
-}
-
-template <typename f_t, typename f_t2>
-inline __device__ f_t
-bound_candidate(f_t beta, f_t2 activity, f_t coeff, f_t own_bound, f_t no_candidate)
-{
-  if (!isfinite(beta) || activity.y > 1) { return no_candidate; }
-  if (activity.y == 1) { return isfinite(own_bound) ? no_candidate : (beta - activity.x) / coeff; }
-  return (beta - (activity.x - coeff * own_bound)) / coeff;
-}
+// Activity calculation
 
 template <typename i_t, typename f_t, i_t BDIM>
 __global__ void calc_activity_kernel(typename problem_t<i_t, f_t>::view_t pb,
@@ -78,6 +69,7 @@ __global__ void calc_activity_kernel(typename problem_t<i_t, f_t>::view_t pb,
   for (i_t i = threadIdx.x; i < cnst_degree; i += blockDim.x) {
     auto coeff   = pb.coefficients[cnst_offset + i];
     auto var_idx = pb.variables[cnst_offset + i];
+    if (!is_in_activity(coeff)) { continue; }
     if (changed_0) {
       auto var_lb_0 = upd_0.lb[var_idx];
       auto var_ub_0 = upd_0.ub[var_idx];
@@ -117,10 +109,12 @@ __global__ void calc_activity_kernel(typename problem_t<i_t, f_t>::view_t pb,
     if (changed_0) {
       upd_0.min_activity[cnst_idx] = min_act_0;
       upd_0.max_activity[cnst_idx] = max_act_0;
+      flag_infeasible_row<i_t, f_t>(pb, upd_0, cnst_idx, min_act_0, max_act_0);
     }
     if (changed_1) {
       upd_1.min_activity[cnst_idx] = min_act_1;
       upd_1.max_activity[cnst_idx] = max_act_1;
+      flag_infeasible_row<i_t, f_t>(pb, upd_1, cnst_idx, min_act_1, max_act_1);
     }
   }
 }
@@ -142,8 +136,9 @@ __global__ void calc_activity_kernel(typename problem_t<i_t, f_t>::view_t pb,
   for (i_t i = threadIdx.x; i < cnst_degree; i += blockDim.x) {
     auto coeff   = pb.coefficients[cnst_offset + i];
     auto var_idx = pb.variables[cnst_offset + i];
-    auto var_lb  = upd.lb[var_idx];
-    auto var_ub  = upd.ub[var_idx];
+    if (!is_in_activity(coeff)) { continue; }
+    auto var_lb = upd.lb[var_idx];
+    auto var_ub = upd.ub[var_idx];
     add_activity_term(min_act, min_act_of_var(coeff, var_lb, var_ub));
     add_activity_term(max_act, max_act_of_var(coeff, var_lb, var_ub));
     atomicExch(&upd.changed_variables[var_idx], 1);
@@ -159,6 +154,7 @@ __global__ void calc_activity_kernel(typename problem_t<i_t, f_t>::view_t pb,
   if (threadIdx.x == 0) {
     upd.min_activity[cnst_idx] = min_act;
     upd.max_activity[cnst_idx] = max_act;
+    flag_infeasible_row<i_t, f_t>(pb, upd, cnst_idx, min_act, max_act);
   }
 }
 
@@ -186,12 +182,7 @@ inline __device__ bool check_redundancy(
   return (min_a > cnst_lb + eps) && (max_a < cnst_ub - eps);
 }
 
-template <typename f_t>
-inline __device__ bool skip_update(thrust::pair<f_t, f_t> bnd, f_t int_tol)
-{
-  return (thrust::get<0>(bnd) + int_tol >= thrust::get<1>(bnd));
-}
-
+// Tightens bnd with the candidates of constraint cnst_idx for a variable with coefficient coeff.
 template <typename i_t, typename f_t>
 inline __device__ thrust::pair<f_t, f_t> update_bounds_per_cnst(
   typename problem_t<i_t, f_t>::view_t pb,
@@ -199,68 +190,42 @@ inline __device__ thrust::pair<f_t, f_t> update_bounds_per_cnst(
   i_t cnst_idx,
   f_t cnst_lb,
   f_t cnst_ub,
+  bool is_int,
   typename bounds_update_data_t<i_t, f_t>::view_t upd,
   thrust::pair<f_t, f_t> bnd,
   thrust::pair<f_t, f_t> old_bnd)
 {
-  const auto min_act = upd.min_activity[cnst_idx];
-  const auto max_act = upd.max_activity[cnst_idx];
-  // don't propagate over constraints that are infeasible
-  if (check_infeasibility<i_t, f_t>(min_activity_value(min_act),
-                                    max_activity_value(max_act),
+  return tighten_with_row<i_t, f_t>(rule_tolerances<i_t, f_t>(pb, upd.candidate_bound_scale),
+                                    coeff,
+                                    upd.min_activity[cnst_idx],
+                                    upd.max_activity[cnst_idx],
                                     cnst_lb,
                                     cnst_ub,
-                                    pb.tolerances.absolute_tolerance,
-                                    pb.tolerances.relative_tolerance)) {
-    return bnd;
-  }
-  constexpr f_t inf = std::numeric_limits<f_t>::infinity();
-  const f_t old_lb  = thrust::get<0>(old_bnd);
-  const f_t old_ub  = thrust::get<1>(old_bnd);
-  const f_t lb_cand = coeff > 0 ? bound_candidate(cnst_lb, max_act, coeff, old_ub, -inf)
-                                : bound_candidate(cnst_ub, min_act, coeff, old_ub, -inf);
-  const f_t ub_cand = coeff > 0 ? bound_candidate(cnst_ub, min_act, coeff, old_lb, inf)
-                                : bound_candidate(cnst_lb, max_act, coeff, old_lb, inf);
-  auto new_lb       = max(thrust::get<0>(bnd), lb_cand);
-  auto new_ub       = min(thrust::get<1>(bnd), ub_cand);
-
-  if (accept_candidate_bound_update(
-        new_lb, pb.tolerances.absolute_tolerance, upd.candidate_bound_scale)) {
-    thrust::get<0>(bnd) = new_lb;
-  }
-  if (accept_candidate_bound_update(
-        new_ub, pb.tolerances.absolute_tolerance, upd.candidate_bound_scale)) {
-    thrust::get<1>(bnd) = new_ub;
-  }
-  return bnd;
+                                    is_int,
+                                    bnd,
+                                    old_bnd);
 }
 
+// Stores the candidate bounds that pass the update threshold and returns whether one was stored.
+// Candidates that cross raise the infeasible flag and store nothing.
 template <typename i_t, typename f_t>
 inline __device__ bool write_updated_bounds(typename problem_t<i_t, f_t>::view_t pb,
                                             i_t var_idx,
-                                            bool is_int,
                                             typename bounds_update_data_t<i_t, f_t>::view_t upd,
                                             thrust::pair<f_t, f_t> bnd,
                                             thrust::pair<f_t, f_t> old_bnd)
 {
-  auto new_lb = thrust::get<0>(bnd);
-  auto new_ub = thrust::get<1>(bnd);
-  new_lb      = is_int ? ceil(new_lb - pb.tolerances.integrality_tolerance) : new_lb;
-  new_ub      = is_int ? floor(new_ub + pb.tolerances.integrality_tolerance) : new_ub;
-
-  auto lb_updated =
-    (abs(new_lb - thrust::get<0>(old_bnd)) > 1e3 * pb.tolerances.absolute_tolerance);
-  auto ub_updated =
-    (abs(new_ub - thrust::get<1>(old_bnd)) > 1e3 * pb.tolerances.absolute_tolerance);
-
-  if (lb_updated) { upd.lb[var_idx] = new_lb; }
-  if (ub_updated) { upd.ub[var_idx] = new_ub; }
-
-  if (lb_updated || ub_updated) { atomicAdd(upd.bounds_changed, 1); }
-  // bounds_changed tracks the number of significantly changed bounds, we want any small change to
-  // be detected
-  if (new_lb != old_bnd.first || new_ub != old_bnd.second) { return true; }
-  return false;
+  const auto commit =
+    commit_bounds(rule_tolerances<i_t, f_t>(pb, upd.candidate_bound_scale), bnd, old_bnd);
+  if (commit.infeasible) {
+    atomicExch(upd.infeasible, 1);
+    return false;
+  }
+  if (commit.lb_changed) { upd.lb[var_idx] = commit.lb; }
+  if (commit.ub_changed) { upd.ub[var_idx] = commit.ub; }
+  const bool changed = commit.lb_changed || commit.ub_changed;
+  if (changed) { atomicAdd(upd.bounds_changed, 1); }
+  return changed;
 }
 
 template <typename i_t, typename f_t, i_t BDIM>
@@ -291,13 +256,15 @@ __device__ void update_bounds(typename problem_t<i_t, f_t>::view_t pb,
     if (var_changed_0) {
       bool cstr_changed_0 = upd_0.changed_constraints[cnst_idx] == 1;
       if (cstr_changed_0) {
-        bnd_0 = update_bounds_per_cnst(pb, a, cnst_idx, cnst_lb, cnst_ub, upd_0, bnd_0, old_bnd_0);
+        bnd_0 = update_bounds_per_cnst(
+          pb, a, cnst_idx, cnst_lb, cnst_ub, is_int, upd_0, bnd_0, old_bnd_0);
       }
     }
     if (var_changed_1) {
       bool cstr_changed_1 = upd_1.changed_constraints[cnst_idx] == 1;
       if (cstr_changed_1) {
-        bnd_1 = update_bounds_per_cnst(pb, a, cnst_idx, cnst_lb, cnst_ub, upd_1, bnd_1, old_bnd_1);
+        bnd_1 = update_bounds_per_cnst(
+          pb, a, cnst_idx, cnst_lb, cnst_ub, is_int, upd_1, bnd_1, old_bnd_1);
       }
     }
   }
@@ -319,8 +286,8 @@ __device__ void update_bounds(typename problem_t<i_t, f_t>::view_t pb,
   }
   __shared__ bool changed_0, changed_1;
   if (threadIdx.x == 0) {
-    changed_0 = write_updated_bounds(pb, var_idx, is_int, upd_0, bnd_0, old_bnd_0);
-    changed_1 = write_updated_bounds(pb, var_idx, is_int, upd_1, bnd_1, old_bnd_1);
+    changed_0 = var_changed_0 && write_updated_bounds(pb, var_idx, upd_0, bnd_0, old_bnd_0);
+    changed_1 = var_changed_1 && write_updated_bounds(pb, var_idx, upd_1, bnd_1, old_bnd_1);
   }
   __syncthreads();
   for (i_t i = threadIdx.x; i < var_degree; i += blockDim.x) {
@@ -353,14 +320,14 @@ __device__ void update_bounds(typename problem_t<i_t, f_t>::view_t pb,
     auto a       = pb.reverse_coefficients[var_offset + i];
     auto cnst_ub = pb.constraint_upper_bounds[cnst_idx];
     auto cnst_lb = pb.constraint_lower_bounds[cnst_idx];
-    bnd          = update_bounds_per_cnst(pb, a, cnst_idx, cnst_lb, cnst_ub, upd, bnd, old_bnd);
+    bnd = update_bounds_per_cnst(pb, a, cnst_idx, cnst_lb, cnst_ub, is_int, upd, bnd, old_bnd);
   }
 
   thrust::get<0>(bnd) = BlockReduce(temp_storage).Reduce(thrust::get<0>(bnd), cuda::maximum());
   __syncthreads();
   thrust::get<1>(bnd) = BlockReduce(temp_storage).Reduce(thrust::get<1>(bnd), cuda::minimum());
   __shared__ bool changed;
-  if (threadIdx.x == 0) { changed = write_updated_bounds(pb, var_idx, is_int, upd, bnd, old_bnd); }
+  if (threadIdx.x == 0) { changed = write_updated_bounds(pb, var_idx, upd, bnd, old_bnd); }
   __syncthreads();
   for (i_t i = threadIdx.x; i < var_degree; i += blockDim.x) {
     auto cnst_idx = pb.reverse_constraints[var_offset + i];
@@ -382,9 +349,8 @@ __global__ void update_bounds_kernel(typename problem_t<i_t, f_t>::view_t pb,
 
   auto old_bnd = thrust::make_pair(upd.lb[var_idx], upd.ub[var_idx]);
 
-  // if it is a set variable then don't propagate the bound
-  // consider continuous vars as set if their bounds cross or equal
-  auto skip = skip_update(old_bnd, pb.tolerances.integrality_tolerance);
+  // a fixed variable gets no new bound
+  auto skip = is_fixed(thrust::get<0>(old_bnd), thrust::get<1>(old_bnd));
   if (skip) {
     return;
   } else {
@@ -408,10 +374,9 @@ __global__ void update_bounds_kernel(typename problem_t<i_t, f_t>::view_t pb,
   auto old_bnd_0 = thrust::make_pair(upd_0.lb[var_idx], upd_0.ub[var_idx]);
   auto old_bnd_1 = thrust::make_pair(upd_1.lb[var_idx], upd_1.ub[var_idx]);
 
-  // if it is a set variable then don't propagate the bound
-  // consider continuous vars as set if their bounds cross or equal
-  auto skip_0 = skip_update(old_bnd_0, pb.tolerances.integrality_tolerance);
-  auto skip_1 = skip_update(old_bnd_1, pb.tolerances.integrality_tolerance);
+  // a fixed variable gets no new bound
+  auto skip_0 = is_fixed(thrust::get<0>(old_bnd_0), thrust::get<1>(old_bnd_0));
+  auto skip_1 = is_fixed(thrust::get<0>(old_bnd_1), thrust::get<1>(old_bnd_1));
   if (skip_0 && skip_1) {
     return;
   } else if (skip_0) {

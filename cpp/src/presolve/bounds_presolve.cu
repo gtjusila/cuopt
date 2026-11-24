@@ -174,7 +174,9 @@ termination_criterion_t bound_presolve_t<i_t, f_t>::bound_update_loop(problem_t<
   termination_criterion_t criteria = termination_criterion_t::ITERATION_LIMIT;
 
   i_t iter;
+  bool infeasible = false;
   upd.init_changed_constraints(pb.handle_ptr);
+  upd.infeasible.set_value_to_zero_async(pb.handle_ptr->get_stream());
   for (iter = 0; iter < settings.iteration_limit; ++iter) {
     calculate_activity(pb);
     if (timer.check_time_limit()) {
@@ -182,7 +184,14 @@ termination_criterion_t bound_presolve_t<i_t, f_t>::bound_update_loop(problem_t<
       CUOPT_LOG_TRACE("Exiting bounds prop because of time limit at iter %d", iter);
       break;
     }
-    if (!calculate_bounds_update(pb)) {
+    const bool bounds_updated = calculate_bounds_update(pb);
+    // Propagation stops at a row that cannot be satisfied or a variable whose new bounds cross.
+    infeasible = upd.infeasible.value(pb.handle_ptr->get_stream()) != 0;
+    if (infeasible) {
+      criteria = termination_criterion_t::CONVERGENCE;
+      break;
+    }
+    if (!bounds_updated) {
       if (iter == 0) {
         criteria = termination_criterion_t::NO_UPDATE;
       } else {
@@ -194,6 +203,8 @@ termination_criterion_t bound_presolve_t<i_t, f_t>::bound_update_loop(problem_t<
   }
   pb.handle_ptr->sync_stream();
   calculate_infeasible_redundant_constraints(pb);
+  // Crossing bounds leave no infeasible row behind; callers read infeas_constraints_count.
+  if (infeasible) { infeas_constraints_count = std::max(infeas_constraints_count, i_t(1)); }
   solve_iter = iter;
 
   return criteria;

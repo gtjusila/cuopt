@@ -15,6 +15,7 @@ namespace cuopt::mathematical_optimization::mip {
 template <typename i_t, typename f_t>
 bounds_update_data_t<i_t, f_t>::bounds_update_data_t(problem_t<i_t, f_t>& problem)
   : bounds_changed(problem.handle_ptr->get_stream()),
+    infeasible(problem.handle_ptr->get_stream()),
     min_activity(problem.n_constraints, problem.handle_ptr->get_stream()),
     max_activity(problem.n_constraints, problem.handle_ptr->get_stream()),
     lb(problem.n_variables, problem.handle_ptr->get_stream()),
@@ -43,6 +44,7 @@ typename bounds_update_data_t<i_t, f_t>::view_t bounds_update_data_t<i_t, f_t>::
 {
   view_t v;
   v.bounds_changed           = bounds_changed.data();
+  v.infeasible               = infeasible.data();
   v.min_activity             = make_span(min_activity);
   v.max_activity             = make_span(max_activity);
   v.lb                       = make_span(lb);

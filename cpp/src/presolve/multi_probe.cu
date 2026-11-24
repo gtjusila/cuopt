@@ -274,8 +274,12 @@ termination_criterion_t multi_probe_t<i_t, f_t>::bound_update_loop(problem_t<i_t
   skip_0                           = false;
   skip_1                           = false;
 
-  i_t iter_0 = 0;
-  i_t iter_1 = 0;
+  i_t iter_0        = 0;
+  i_t iter_1        = 0;
+  bool infeasible_0 = false;
+  bool infeasible_1 = false;
+  upd_0.infeasible.set_value_to_zero_async(handle_ptr->get_stream());
+  upd_1.infeasible.set_value_to_zero_async(handle_ptr->get_stream());
   if (init_changed_constraints) {
     // all changed constraints are 1, next are zero
     upd_0.init_changed_constraints(handle_ptr);
@@ -291,7 +295,20 @@ termination_criterion_t multi_probe_t<i_t, f_t>::bound_update_loop(problem_t<i_t
     }
     // calculate activity for both probes
     calculate_activity(pb, handle_ptr);
-    if (!calculate_bounds_update(pb, handle_ptr)) {
+    const bool active_0 = !skip_0;
+    const bool active_1 = !skip_1;
+    calculate_bounds_update(pb, handle_ptr);
+    // A probe stops at a row that cannot be satisfied or a variable whose new bounds cross; the
+    // other probe continues.
+    if (active_0 && upd_0.infeasible.value(handle_ptr->get_stream()) != 0) {
+      infeasible_0 = true;
+      skip_0       = true;
+    }
+    if (active_1 && upd_1.infeasible.value(handle_ptr->get_stream()) != 0) {
+      infeasible_1 = true;
+      skip_1       = true;
+    }
+    if (skip_0 && skip_1) {
       if (iter == 0) {
         criteria = termination_criterion_t::NO_UPDATE;
       } else {
@@ -313,6 +330,9 @@ termination_criterion_t multi_probe_t<i_t, f_t>::bound_update_loop(problem_t<i_t
     upd_1.init_changed_constraints(handle_ptr);
     calculate_activity(pb, handle_ptr);
     constraint_stats(pb, handle_ptr);
+    // Crossing bounds leave no infeasible row behind; callers read the infeasible counts.
+    if (infeasible_0) { infeas_constraints_count_0 = std::max(infeas_constraints_count_0, i_t(1)); }
+    if (infeasible_1) { infeas_constraints_count_1 = std::max(infeas_constraints_count_1, i_t(1)); }
   }
 
   return criteria;
