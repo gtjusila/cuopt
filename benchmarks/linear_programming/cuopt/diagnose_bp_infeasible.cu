@@ -294,7 +294,8 @@ int main(int argc, char** argv)
       if (violated.empty()) {
         for (i_t row = 0; row < p.n_constraints(); ++row) {
           const f_t eps = absolute;
-          if (gpu_min[row] > p.row_upper[row] + eps || gpu_max[row] < p.row_lower[row] - eps) {
+          if (mip::min_activity_value(gpu_min[row]) > p.row_upper[row] + eps ||
+              mip::max_activity_value(gpu_max[row]) < p.row_lower[row] - eps) {
             violated.emplace_back(0, row);
           }
         }
@@ -313,8 +314,8 @@ int main(int argc, char** argv)
           a.max(),
           a.min_inf,
           a.max_inf,
-          gpu_min[row],
-          gpu_max[row],
+          mip::min_activity_value(gpu_min[row]),
+          mip::max_activity_value(gpu_max[row]),
           violated[k].first);
         int shown = 0;
         for (i_t e = p.offsets[row]; e < p.offsets[row + 1] && shown < 40; ++e, ++shown) {
