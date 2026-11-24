@@ -1751,6 +1751,31 @@ if (BUILD_MIP_BENCHMARKS AND NOT BUILD_LP_ONLY)
             "${dejavu_SOURCE_DIR}"
     )
 
+    # Probing use case harness: the same probes from the same root with several propagators
+    add_executable(probing_harness ../benchmarks/linear_programming/cuopt/run_probing_harness.cu)
+    set_target_properties(probing_harness PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+    target_compile_options(probing_harness
+            PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CUOPT_CXX_FLAGS}>"
+            "$<$<COMPILE_LANGUAGE:CUDA>:${CUOPT_CUDA_FLAGS}>"
+            "$<$<COMPILE_LANGUAGE:CUDA>:-fopenmp>"
+    )
+    target_link_libraries(probing_harness
+            PUBLIC
+            cuopt_static
+            OpenMP::OpenMP_CXX
+            OpenMP::OpenMP_CUDA
+    )
+    target_include_directories(probing_harness
+            PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src"
+            "${papilo_SOURCE_DIR}/src"
+            "${papilo_BINARY_DIR}"
+    )
+    target_include_directories(probing_harness SYSTEM PRIVATE
+            "${pslp_SOURCE_DIR}/include"
+            "${dejavu_SOURCE_DIR}"
+    )
+
     # bound_presolve_t infeasibility diagnosis against the naive propagator
     add_executable(diagnose_bp_infeasible ../benchmarks/linear_programming/cuopt/diagnose_bp_infeasible.cu)
     set_target_properties(diagnose_bp_infeasible PROPERTIES CXX_SCAN_FOR_MODULES OFF)
