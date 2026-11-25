@@ -17,17 +17,24 @@
 namespace cuopt::mathematical_optimization::mip {
 
 // FIX_AND_PROPAGATE_EXPERIMENT: the numerical rules (activity terms, bound candidates, thresholds)
-// are the naive propagator's, in propagation_rules.cuh. Not for production.
+// are the naive propagator's, in fix_and_propagate/propagation_rules.cuh. Not for production.
 
-// Solver tolerances in the form the rules take.
+// naive_propagation_tolerances() of the solver tolerances, with bound_presolve_t's candidate cap
+// (absolute / candidate_bound_scale = semi_continuous_big_m). Built on the device, so every field
+// is given explicitly.
 template <typename i_t, typename f_t>
-inline __device__ propagation_tolerances_view_t<f_t> rule_tolerances(
+inline __device__ propagation_tolerances_t<f_t> rule_tolerances(
   const typename problem_t<i_t, f_t>::view_t& pb, f_t candidate_bound_scale)
 {
-  return {pb.tolerances.absolute_tolerance,
-          pb.tolerances.relative_tolerance,
-          pb.tolerances.integrality_tolerance,
-          candidate_bound_scale};
+  return {.absolute                  = pb.tolerances.absolute_tolerance,
+          .relative                  = pb.tolerances.relative_tolerance,
+          .integrality               = pb.tolerances.integrality_tolerance,
+          .bound_update              = f_t{1e-5},
+          .zero                      = f_t{1e-9},
+          .min_continuous_reduction  = f_t{0},
+          .coefficient_zero          = f_t{1e-9},
+          .min_deduction_coefficient = f_t{1e-5},
+          .max_candidate_bound       = pb.tolerances.absolute_tolerance / candidate_bound_scale};
 }
 
 // FIX_AND_PROPAGATE_EXPERIMENT: stop at an infeasible row.
@@ -71,7 +78,10 @@ __global__ void calc_activity_kernel(typename problem_t<i_t, f_t>::view_t pb,
   for (i_t i = threadIdx.x; i < cnst_degree; i += blockDim.x) {
     auto coeff   = pb.coefficients[cnst_offset + i];
     auto var_idx = pb.variables[cnst_offset + i];
-    if (!is_in_activity(coeff)) { continue; }  // FIX_AND_PROPAGATE_EXPERIMENT
+    // FIX_AND_PROPAGATE_EXPERIMENT
+    if (!is_in_activity(coeff, rule_tolerances<i_t, f_t>(pb, upd_0.candidate_bound_scale))) {
+      continue;
+    }
     if (changed_0) {
       auto var_lb_0 = upd_0.lb[var_idx];
       auto var_ub_0 = upd_0.ub[var_idx];
@@ -138,7 +148,10 @@ __global__ void calc_activity_kernel(typename problem_t<i_t, f_t>::view_t pb,
   for (i_t i = threadIdx.x; i < cnst_degree; i += blockDim.x) {
     auto coeff   = pb.coefficients[cnst_offset + i];
     auto var_idx = pb.variables[cnst_offset + i];
-    if (!is_in_activity(coeff)) { continue; }  // FIX_AND_PROPAGATE_EXPERIMENT
+    // FIX_AND_PROPAGATE_EXPERIMENT
+    if (!is_in_activity(coeff, rule_tolerances<i_t, f_t>(pb, upd.candidate_bound_scale))) {
+      continue;
+    }
     auto var_lb = upd.lb[var_idx];
     auto var_ub = upd.ub[var_idx];
     add_activity_term(min_act, min_act_of_var(coeff, var_lb, var_ub));
@@ -354,7 +367,9 @@ __global__ void update_bounds_kernel(typename problem_t<i_t, f_t>::view_t pb,
   auto old_bnd = thrust::make_pair(upd.lb[var_idx], upd.ub[var_idx]);
 
   // FIX_AND_PROPAGATE_EXPERIMENT: a fixed variable (width below 1e-9) gets no new bound
-  auto skip = is_fixed(thrust::get<0>(old_bnd), thrust::get<1>(old_bnd));
+  auto skip = is_fixed(thrust::get<0>(old_bnd),
+                       thrust::get<1>(old_bnd),
+                       rule_tolerances<i_t, f_t>(pb, upd.candidate_bound_scale));
   if (skip) {
     return;
   } else {
@@ -379,8 +394,12 @@ __global__ void update_bounds_kernel(typename problem_t<i_t, f_t>::view_t pb,
   auto old_bnd_1 = thrust::make_pair(upd_1.lb[var_idx], upd_1.ub[var_idx]);
 
   // FIX_AND_PROPAGATE_EXPERIMENT: a fixed variable (width below 1e-9) gets no new bound
-  auto skip_0 = is_fixed(thrust::get<0>(old_bnd_0), thrust::get<1>(old_bnd_0));
-  auto skip_1 = is_fixed(thrust::get<0>(old_bnd_1), thrust::get<1>(old_bnd_1));
+  auto skip_0 = is_fixed(thrust::get<0>(old_bnd_0),
+                         thrust::get<1>(old_bnd_0),
+                         rule_tolerances<i_t, f_t>(pb, upd_0.candidate_bound_scale));
+  auto skip_1 = is_fixed(thrust::get<0>(old_bnd_1),
+                         thrust::get<1>(old_bnd_1),
+                         rule_tolerances<i_t, f_t>(pb, upd_1.candidate_bound_scale));
   if (skip_0 && skip_1) {
     return;
   } else if (skip_0) {

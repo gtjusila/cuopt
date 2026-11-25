@@ -13,7 +13,8 @@
 #include <mip_heuristics/problem/problem.cuh>
 #include <utilities/type_2.hpp>
 
-#include "propagation_rules.cuh"  // FIX_AND_PROPAGATE_EXPERIMENT
+// FIX_AND_PROPAGATE_EXPERIMENT
+#include <mip_heuristics/fix_and_propagate/propagation_rules.cuh>
 
 #include <limits>
 

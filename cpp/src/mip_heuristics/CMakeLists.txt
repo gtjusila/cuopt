@@ -58,6 +58,7 @@ set(MIP_NON_LP_FILES
   ${CMAKE_CURRENT_SOURCE_DIR}/fix_and_propagate/fix_and_propagate.cu
   ${CMAKE_CURRENT_SOURCE_DIR}/fix_and_propagate/fix_and_propagate_cpu_reference.cu
   ${CMAKE_CURRENT_SOURCE_DIR}/fix_and_propagate/fix_and_propagate_naive.cu
+  ${CMAKE_CURRENT_SOURCE_DIR}/fix_and_propagate/block_per_fixing_propagation.cu
   ${CMAKE_CURRENT_SOURCE_DIR}/structural/early_structural.cu
   ${CMAKE_CURRENT_SOURCE_DIR}/structural/arc_flow.cu)
 

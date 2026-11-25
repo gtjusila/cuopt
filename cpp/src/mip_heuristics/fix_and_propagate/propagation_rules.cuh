@@ -5,16 +5,18 @@
  */
 /* clang-format on */
 
-// FIX_AND_PROPAGATE_EXPERIMENT: research code of the fix-and-propagate branch, not for production.
-
 #pragma once
 
-// Numerical rules of linear bound propagation on the GPU, shared by bound_presolve_t,
-// multi_probe_t and the block-per-fixing prober. They are the rules of the naive CPU
-// propagator (mip_heuristics/fix_and_propagate/fix_and_propagate_naive.cuh), which has the full
-// derivation of the bound formulas.
+// Numerical rules of linear bound propagation on the GPU, used by the block-per-fixing
+// propagator. They are the rules of the naive CPU propagator (fix_and_propagate_naive.cuh), which
+// has the full derivation of the bound formulas.
+//
+// The thresholds are the fields of propagation_tolerances_t, normally filled by
+// naive_propagation_tolerances(); min_continuous_reduction is not supported and must be 0.
 //
 // A row activity is stored as {x: sum of the finite terms, y: number of infinite terms}.
+
+#include "fix_and_propagate_cpu_reference.cuh"
 
 #include <mip_heuristics/utils.hpp>
 #include <utilities/type_2.hpp>
@@ -25,37 +27,22 @@
 
 namespace cuopt::mathematical_optimization::mip {
 
-// Thresholds that do not come from the solver tolerances; the values are those of
-// naive_propagation_tolerances().
 template <typename f_t>
-struct propagation_rules_t {
-  // A coefficient with |a| < coefficient_zero is absent from its row.
-  static constexpr f_t coefficient_zero = 1e-9;
-  // A coefficient with |a| <= min_deduction_coefficient counts in the row activity but derives no
-  // bound for its variable.
-  static constexpr f_t min_deduction_coefficient = 1e-5;
-  // A variable with upper - lower < fixed_width is fixed and gets no new bound.
-  static constexpr f_t fixed_width = 1e-9;
-  // A new bound is stored when it differs from the current one by more than bound_update.
-  static constexpr f_t bound_update = 1e-5;
-};
-
-template <typename f_t>
-inline __device__ bool is_in_activity(f_t coeff)
+inline __device__ bool is_in_activity(f_t coeff, const propagation_tolerances_t<f_t>& tolerances)
 {
-  return abs(coeff) >= propagation_rules_t<f_t>::coefficient_zero;
+  return abs(coeff) >= tolerances.coefficient_zero;
 }
 
 template <typename f_t>
-inline __device__ bool can_deduce_bound(f_t coeff)
+inline __device__ bool can_deduce_bound(f_t coeff, const propagation_tolerances_t<f_t>& tolerances)
 {
-  return abs(coeff) > propagation_rules_t<f_t>::min_deduction_coefficient;
+  return abs(coeff) > tolerances.min_deduction_coefficient;
 }
 
 template <typename f_t>
-inline __device__ bool is_fixed(f_t lb, f_t ub)
+inline __device__ bool is_fixed(f_t lb, f_t ub, const propagation_tolerances_t<f_t>& tolerances)
 {
-  return ub - lb < propagation_rules_t<f_t>::fixed_width;
+  return ub - lb < tolerances.zero;
 }
 
 template <typename f_t>
@@ -123,23 +110,22 @@ inline __device__ f_t bound_candidate(
   return (beta - (activity.x - coeff * own_bound)) / coeff;
 }
 
-// Tolerances the rules take from the solver.
+// False for a candidate whose magnitude exceeds max_candidate_bound (0 disables the cap). Such a
+// candidate is most likely cancellation noise from a row with a huge activity. Also false for an
+// absent (infinite) candidate when the cap is enabled.
 template <typename f_t>
-struct propagation_tolerances_view_t {
-  f_t absolute;
-  f_t relative;
-  f_t integrality;
-  // absolute / largest accepted candidate magnitude; a candidate bound b is kept when
-  // |b| * candidate_bound_scale <= absolute.
-  f_t candidate_bound_scale;
-};
+inline __device__ bool within_candidate_cap(f_t candidate,
+                                            const propagation_tolerances_t<f_t>& tolerances)
+{
+  return tolerances.max_candidate_bound <= 0 || abs(candidate) <= tolerances.max_candidate_bound;
+}
 
 // Tightens bnd = (lower, upper) of x_j with the candidates of one row. old_bnd holds the bounds
 // the row activities were computed from. Integer candidates are rounded with the integrality
 // tolerance.
 template <typename i_t, typename f_t, typename f_t2>
 inline __device__ thrust::pair<f_t, f_t> tighten_with_row(
-  const propagation_tolerances_view_t<f_t>& tolerances,
+  const propagation_tolerances_t<f_t>& tolerances,
   f_t coeff,
   f_t2 min_act,
   f_t2 max_act,
@@ -149,7 +135,7 @@ inline __device__ thrust::pair<f_t, f_t> tighten_with_row(
   thrust::pair<f_t, f_t> bnd,
   thrust::pair<f_t, f_t> old_bnd)
 {
-  if (!can_deduce_bound(coeff)) { return bnd; }
+  if (!can_deduce_bound(coeff, tolerances)) { return bnd; }
   constexpr f_t inf = std::numeric_limits<f_t>::infinity();
   const f_t row_tolerance =
     get_cstr_tolerance<i_t, f_t>(cnst_lb, cnst_ub, tolerances.absolute, tolerances.relative);
@@ -176,10 +162,8 @@ inline __device__ thrust::pair<f_t, f_t> tighten_with_row(
       ub_cand = bound_candidate(false, cnst_lb, max_act, coeff, old_lb, inf);
     }
   }
-  // A huge candidate is most likely cancellation noise from a row with a huge activity. The
-  // comparison is also false for an infinite (absent) candidate.
-  const bool keep_lb = abs(lb_cand) * tolerances.candidate_bound_scale <= tolerances.absolute;
-  const bool keep_ub = abs(ub_cand) * tolerances.candidate_bound_scale <= tolerances.absolute;
+  const bool keep_lb = within_candidate_cap(lb_cand, tolerances);
+  const bool keep_ub = within_candidate_cap(ub_cand, tolerances);
   if (keep_lb) {
     if (is_int) { lb_cand = ceil(lb_cand - tolerances.integrality); }
     thrust::get<0>(bnd) = max(thrust::get<0>(bnd), lb_cand);
@@ -204,10 +188,9 @@ struct bound_commit_t {
 // Decides which of the candidate bounds bnd replace old_bnd. A tolerated crossing is reconciled
 // without storing an inverted interval.
 template <typename f_t>
-inline __device__ bound_commit_t<f_t> commit_bounds(
-  const propagation_tolerances_view_t<f_t>& tolerances,
-  thrust::pair<f_t, f_t> bnd,
-  thrust::pair<f_t, f_t> old_bnd)
+inline __device__ bound_commit_t<f_t> commit_bounds(const propagation_tolerances_t<f_t>& tolerances,
+                                                    thrust::pair<f_t, f_t> bnd,
+                                                    thrust::pair<f_t, f_t> old_bnd)
 {
   const f_t old_lb = thrust::get<0>(old_bnd);
   const f_t old_ub = thrust::get<1>(old_bnd);
@@ -218,8 +201,8 @@ inline __device__ bound_commit_t<f_t> commit_bounds(
   }
   const f_t new_lb  = min(thrust::get<0>(bnd), old_ub);
   const f_t new_ub  = max(thrust::get<1>(bnd), new_lb);
-  commit.lb_changed = abs(new_lb - old_lb) > propagation_rules_t<f_t>::bound_update;
-  commit.ub_changed = abs(new_ub - old_ub) > propagation_rules_t<f_t>::bound_update;
+  commit.lb_changed = abs(new_lb - old_lb) > tolerances.bound_update;
+  commit.ub_changed = abs(new_ub - old_ub) > tolerances.bound_update;
   if (commit.lb_changed) { commit.lb = new_lb; }
   if (commit.ub_changed) { commit.ub = new_ub; }
   return commit;
