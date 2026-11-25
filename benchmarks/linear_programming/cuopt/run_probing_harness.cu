@@ -22,20 +22,23 @@
 // Strategies:
 //   sequential        bound_presolve_t, one call per fixing
 //   multi             multi_probe_t, one call per variable (both values)
+//   block_per_fixing  block_per_fixing_propagator_t, one kernel launch, one block per fixing
 //   naive             naive_domain_propagator_t on the CPU, one run per fixing
 //
-// Usage: probing_harness <mps file> [--strategies sequential,multi]
+// Usage: probing_harness <mps file> [--strategies sequential,multi,block_per_fixing]
 //        [--root naive|bp] [--probes N] [--sample first|spread] [--rounds R] [--root-rounds R]
-//        [--batch B] [--counts] [--check]
+//        [--threads T] [--long-row L] [--batch B] [--counts] [--check]
 // --batch B evaluates the fixings B at a time, every strategy on each batch in turn, reusing the
 // same B result slots, for runs whose slots would not fit in GPU memory at once; the reported
 // times are sums over the batches. With --check a second set of B slots holds the reference.
+// --threads and --long-row set the block size and the long-row threshold of block_per_fixing.
 // --counts also prints how many fixings ended converged, infeasible and at the round limit.
 // --check keeps the results of the first listed strategy and compares every later strategy with
 // them, fixing by fixing: whether both call the fixing infeasible, and, when neither does, how
 // many variables have a bound differing by more than compare_tolerance. Bounds of infeasible
 // fixings are not compared: propagation stops at the detection, at a strategy-specific point.
 
+#include "probing/block_per_fixing_strategy.hpp"
 #include "probing/multi_strategy.hpp"
 #include "probing/naive_strategy.hpp"
 #include "probing/probing_strategy.hpp"
@@ -71,7 +74,7 @@ using namespace cuopt_benchmarks;
 namespace opt = cuopt::mathematical_optimization;
 
 // Solver tolerances of the run; the propagation thresholds follow from them
-// (naive_propagation_tolerances, presolve/propagation_rules.cuh).
+// (naive_propagation_tolerances, fix_and_propagate/propagation_rules.cuh).
 constexpr f_t absolute_tolerance    = 1e-6;
 constexpr f_t relative_tolerance    = 0;
 constexpr f_t integrality_tolerance = 1e-5;
@@ -83,16 +86,18 @@ constexpr f_t fixed_tolerance = 1e-9;
 // agree).
 constexpr f_t compare_tolerance = 1e-6;
 
-const std::vector<std::string> known_strategies{"sequential", "multi", "naive"};
+const std::vector<std::string> known_strategies{"sequential", "multi", "block_per_fixing", "naive"};
 
 struct options_t {
   std::string mps_path;
-  std::vector<std::string> strategies{"sequential", "multi"};
+  std::vector<std::string> strategies{"sequential", "multi", "block_per_fixing"};
   std::string root{"naive"};
   std::string sample{"first"};
   int n_probes{10};
   int max_rounds{50};
   int root_rounds{1000};
+  int threads{256};
+  int long_row{1024};
   int batch{0};  // fixings per batch; 0: all at once
   bool counts{false};
   bool check{false};
@@ -124,6 +129,10 @@ bool parse_options(int argc, char** argv, options_t& options)
       options.max_rounds = std::stoi(argv[++i]);
     } else if (arg == "--root-rounds" && has_value) {
       options.root_rounds = std::stoi(argv[++i]);
+    } else if (arg == "--threads" && has_value) {
+      options.threads = std::stoi(argv[++i]);
+    } else if (arg == "--long-row" && has_value) {
+      options.long_row = std::stoi(argv[++i]);
     } else if (arg == "--batch" && has_value) {
       options.batch = std::stoi(argv[++i]);
     } else if (arg == "--counts") {
@@ -244,6 +253,13 @@ std::unique_ptr<probing_strategy_t> make_strategy(
   if (name == "multi") {
     return std::make_unique<multi_strategy_t>(problem, context, options.max_rounds);
   }
+  if (name == "block_per_fixing") {
+    block_per_fixing_strategy_t::propagator_t::settings_t settings;
+    settings.max_rounds         = options.max_rounds;
+    settings.threads_per_block  = options.threads;
+    settings.long_row_threshold = options.long_row;
+    return std::make_unique<block_per_fixing_strategy_t>(problem, settings);
+  }
   return std::make_unique<naive_strategy_t>(
     problem.handle_ptr, naive_tolerances, options.max_rounds);
 }
@@ -300,9 +316,9 @@ int main(int argc, char** argv)
   options_t options;
   if (!parse_options(argc, argv, options)) {
     std::cerr << "Usage: " << argv[0]
-              << " <mps file> [--strategies sequential,multi,naive]"
+              << " <mps file> [--strategies sequential,multi,block_per_fixing,naive]"
                  " [--root naive|bp] [--probes N] [--sample first|spread] [--rounds R]"
-                 " [--root-rounds R] [--batch B] [--counts]"
+                 " [--root-rounds R] [--threads T] [--long-row L] [--batch B] [--counts]"
                  " [--check]\n";
     return 1;
   }
