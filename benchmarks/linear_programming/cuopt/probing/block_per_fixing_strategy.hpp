@@ -16,8 +16,8 @@
 namespace cuopt_benchmarks {
 
 // One kernel launch with one block per fixing (block_per_fixing_propagator_t). Setup time is
-// the copy of the initial state into every fixing's result; the propagator's scratch memory is
-// allocated outside both timings.
+// the copy of the initial state into every fixing's result. Outside both timings: allocating
+// the propagator's scratch memory and set_initial_state(), which depends on the root only.
 class block_per_fixing_strategy_t : public probing_strategy_t {
  public:
   using propagator_t = mip::block_per_fixing_propagator_t<i_t, f_t>;
@@ -35,21 +35,28 @@ class block_per_fixing_strategy_t : public probing_strategy_t {
     propagator_t propagator(problem_, static_cast<i_t>(fixings.size()), settings_);
     const propagator_t::result_t result{results.lb.data(),
                                         results.ub.data(),
-                                        results.min_activity.data(),
-                                        results.max_activity.data(),
+                                        results.activities.min_sum.data(),
+                                        results.activities.min_infinite.data(),
+                                        results.activities.max_sum.data(),
+                                        results.activities.max_infinite.data(),
                                         results.status.data(),
                                         results.rounds.data()};
-    const propagator_t::initial_state_t initial{
-      root.lb.data(), root.ub.data(), root.min_activity.data(), root.max_activity.data()};
+    const propagator_t::initial_state_t initial{root.lb.data(),
+                                                root.ub.data(),
+                                                root.activities.min_sum.data(),
+                                                root.activities.min_infinite.data(),
+                                                root.activities.max_sum.data(),
+                                                root.activities.max_infinite.data()};
     std::vector<propagator_t::fixing_t> propagator_fixings;
     for (const auto& fixing : fixings) {
       propagator_fixings.push_back({fixing.variable, fixing.value});
     }
+    propagator.set_initial_state(initial);
     problem_.handle_ptr->sync_stream();
 
     probing_timing_t timing;
     const stopwatch_t setup_watch;
-    propagator.setup(initial, result, static_cast<i_t>(fixings.size()));
+    propagator.setup(result, static_cast<i_t>(fixings.size()));
     timing.setup_seconds = setup_watch.seconds();
 
     const stopwatch_t watch;

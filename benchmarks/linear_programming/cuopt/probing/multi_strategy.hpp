@@ -64,12 +64,12 @@ class multi_strategy_t : public probing_strategy_t {
       status[s]        = multi_.infeas_constraints_count_0 > 0 ? infeasible
                          : limit                               ? round_limit
                                                                : converged;
-      results.save(s, multi_.upd_0, stream);
+      results.save(s, multi_.upd_0, problem_);
       if (paired) {
         status[s + 1] = multi_.infeas_constraints_count_1 > 0 ? infeasible
                         : limit                               ? round_limit
                                                               : converged;
-        results.save(s + 1, multi_.upd_1, stream);
+        results.save(s + 1, multi_.upd_1, problem_);
       }
       s += paired ? 2 : 1;
     }
