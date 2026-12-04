@@ -238,32 +238,6 @@ __device__ row_share_t<i_t, f_t> thread_compute_activity(
   return thread_activity;
 }
 
-// The same with the summed activities chosen at run time; at least one is summed.
-template <typename i_t, typename f_t>
-__device__ row_share_t<i_t, f_t> thread_compute_activity(
-  const typename problem_t<i_t, f_t>::view_t& pb,
-  const propagation_tolerances_t<f_t>& tolerances,
-  const block_view_t<i_t, f_t>& fixing,
-  i_t row,
-  bool sum_min,
-  bool sum_max,
-  i_t min_count,
-  i_t max_count,
-  i_t first,
-  i_t stride)
-{
-  if (sum_min && sum_max) {
-    return thread_compute_activity<i_t, f_t, true, true>(
-      pb, tolerances, fixing, row, min_count, max_count, first, stride);
-  }
-  if (sum_min) {
-    return thread_compute_activity<i_t, f_t, true, false>(
-      pb, tolerances, fixing, row, min_count, max_count, first, stride);
-  }
-  return thread_compute_activity<i_t, f_t, false, true>(
-    pb, tolerances, fixing, row, min_count, max_count, first, stride);
-}
-
 // Step 1. Collects every row that contains a changed variable, once, and takes one off the
 // stored infinite count of every row side where a bound of the variable went from infinite to
 // finite (the minimum activity holds lb for a positive coefficient, ub for a negative one). One
@@ -311,101 +285,233 @@ __device__ void collect_changed_rows(const typename problem_t<i_t, f_t>::view_t&
   }
 }
 
-// Step 2, short rows. One warp per row: its lanes stride over the row's entries to sum the finite
-// terms, then push the bounds the row implies.
+// Step 2 works on a row by its useful sides: a side is useful when it can tighten a bound or be
+// violated, that is when its bound is finite and its activity has at most one infinite term. The
+// upper side works with the minimum activity, the lower side with the maximum activity. The
+// functions of step 2 are templates on (upper, lower), the useful sides of the row, so each of
+// the three cases (both, upper only, lower only) is compiled without the other side's work.
+
+// What the pushes of a row need.
+template <typename f_t>
+struct row_sides_t {
+  using f_t2 = typename type_2<f_t>::type;
+  f_t cnst_lb;
+  f_t cnst_ub;
+  // Each {finite sum, number of infinite terms}. The activity of a side that is not useful is
+  // not summed and is given two infinite terms: it implies no bound and proves nothing.
+  f_t2 min_act;
+  f_t2 max_act;
+  // The side is useful and not every point of the domain satisfies it.
+  bool upper_can_tighten;
+  bool lower_can_tighten;
+};
+
+// lb tightened with a candidate lower bound. A candidate beyond the cap is discarded; one for
+// an integer variable is rounded up with the integrality tolerance.
+template <typename f_t>
+__device__ f_t
+tighten_lb(const propagation_tolerances_t<f_t>& tolerances, f_t lb, f_t candidate, bool is_int)
+{
+  if (!within_candidate_cap(candidate, tolerances)) { return lb; }
+  if (is_int) { candidate = ceil(candidate - tolerances.integrality); }
+  return max(lb, candidate);
+}
+
+// ub tightened with a candidate upper bound, rounded down for an integer variable.
+template <typename f_t>
+__device__ f_t
+tighten_ub(const propagation_tolerances_t<f_t>& tolerances, f_t ub, f_t candidate, bool is_int)
+{
+  if (!within_candidate_cap(candidate, tolerances)) { return ub; }
+  if (is_int) { candidate = floor(candidate + tolerances.integrality); }
+  return min(ub, candidate);
+}
+
+// Step 2, one entry. Computes the bounds the row implies for the variable of matrix entry k and
+// merges those tighter than its current bounds into its next-round bounds; the variable is
+// collected, once, when it receives one. The upper side gives an upper bound to a variable with
+// a positive coefficient and a lower bound to one with a negative coefficient; the lower side
+// gives the other bound.
+template <typename i_t, typename f_t, bool upper, bool lower>
+__device__ void push_entry_bounds(const typename problem_t<i_t, f_t>::view_t& pb,
+                                  const propagation_tolerances_t<f_t>& tolerances,
+                                  const block_view_t<i_t, f_t>& fixing,
+                                  block_state_t<i_t>& block_state,
+                                  const row_sides_t<f_t>& row,
+                                  i_t k)
+{
+  constexpr f_t inf = std::numeric_limits<f_t>::infinity();
+  const f_t coeff   = pb.coefficients[k];
+  if (!is_in_activity(coeff, tolerances) || !can_deduce_bound(coeff, tolerances)) { return; }
+  const i_t var    = pb.variables[k];
+  const f_t old_lb = fixing.lb[var];
+  const f_t old_ub = fixing.ub[var];
+  if (is_fixed(old_lb, old_ub, tolerances)) { return; }
+  const bool is_int = pb.variable_types[var] == var_t::INTEGER;
+  f_t new_lb        = old_lb;
+  f_t new_ub        = old_ub;
+  if constexpr (upper) {
+    if (row.upper_can_tighten && coeff > 0) {
+      const f_t candidate = bound_candidate(true, row.cnst_ub, row.min_act, coeff, old_lb, inf);
+      new_ub              = tighten_ub(tolerances, new_ub, candidate, is_int);
+    } else if (row.upper_can_tighten) {
+      const f_t candidate = bound_candidate(true, row.cnst_ub, row.min_act, coeff, old_ub, -inf);
+      new_lb              = tighten_lb(tolerances, new_lb, candidate, is_int);
+    }
+  }
+  if constexpr (lower) {
+    if (row.lower_can_tighten && coeff > 0) {
+      const f_t candidate = bound_candidate(false, row.cnst_lb, row.max_act, coeff, old_ub, -inf);
+      new_lb              = tighten_lb(tolerances, new_lb, candidate, is_int);
+    } else if (row.lower_can_tighten) {
+      const f_t candidate = bound_candidate(false, row.cnst_lb, row.max_act, coeff, old_lb, inf);
+      new_ub              = tighten_ub(tolerances, new_ub, candidate, is_int);
+    }
+  }
+  if (new_lb > old_lb) { atomic_max(&fixing.next_round_lb[var], new_lb); }
+  if (new_ub < old_ub) { atomic_min(&fixing.next_round_ub[var], new_ub); }
+  if ((new_lb > old_lb || new_ub < old_ub) &&
+      atomicExch(&fixing.var_is_tightened[var], i_t{tightened}) == i_t{not_tightened}) {
+    fixing.tightened_vars_list[atomicAdd(&block_state.n_tightened, 1)] = var;
+  }
+}
+
+// Step 2, a row whose activity sums are known. Called by every thread that summed the row, with
+// the first and stride it summed with; min_sum / max_sum are the row's totals (only those of a
+// useful side are used) and is_leader is true in one of the threads, which stores the sums and
+// reports a row that cannot be satisfied. Then the threads push the bounds the row implies.
+template <typename i_t, typename f_t, bool upper, bool lower>
+__device__ void push_row_bounds(const typename problem_t<i_t, f_t>::view_t& pb,
+                                const propagation_tolerances_t<f_t>& tolerances,
+                                const block_view_t<i_t, f_t>& fixing,
+                                block_state_t<i_t>& block_state,
+                                i_t row,
+                                i_t min_count,
+                                i_t max_count,
+                                f_t cnst_lb,
+                                f_t cnst_ub,
+                                f_t min_sum,
+                                f_t max_sum,
+                                const row_share_t<i_t, f_t>& thread_activity,
+                                bool is_leader,
+                                i_t first,
+                                i_t stride)
+{
+  using f_t2 = typename type_2<f_t>::type;
+  row_sides_t<f_t> sides;
+  sides.cnst_lb = cnst_lb;
+  sides.cnst_ub = cnst_ub;
+  sides.min_act = upper ? f_t2{min_sum, f_t(min_count)} : f_t2{0, 2};
+  sides.max_act = lower ? f_t2{max_sum, f_t(max_count)} : f_t2{0, 2};
+  const f_t row_tolerance =
+    get_cstr_tolerance<i_t, f_t>(cnst_lb, cnst_ub, tolerances.absolute, tolerances.relative);
+  // A useful side can tighten unless the other activity, when it was summed, shows that every
+  // point of the domain satisfies it.
+  sides.upper_can_tighten = upper && !(max_activity_value(sides.max_act) < cnst_ub + row_tolerance);
+  sides.lower_can_tighten = lower && !(min_activity_value(sides.min_act) > cnst_lb - row_tolerance);
+  if (is_leader) {
+    if constexpr (upper) { fixing.min_activity_finite_sum[row] = min_sum; }
+    if constexpr (lower) { fixing.max_activity_finite_sum[row] = max_sum; }
+    if (is_row_infeasible(sides.min_act, sides.max_act, cnst_lb, cnst_ub, row_tolerance)) {
+      block_state.infeasible = 1;
+    }
+  }
+  if ((sides.upper_can_tighten && min_count == 0) || (sides.lower_can_tighten && max_count == 0)) {
+    // Some side has no infinite term: every variable of the row may get a bound.
+    for (i_t k = pb.offsets[row] + first; k < pb.offsets[row + 1]; k += stride) {
+      push_entry_bounds<i_t, f_t, upper, lower>(pb, tolerances, fixing, block_state, sides, k);
+    }
+  } else {
+    // A side with exactly one infinite term can tighten the variable of that term only: the
+    // thread that met the term pushes it, once when the same entry is single on both sides.
+    const bool min_pushed =
+      sides.upper_can_tighten && min_count == 1 && thread_activity.min_owner >= 0;
+    if (min_pushed) {
+      push_entry_bounds<i_t, f_t, upper, lower>(
+        pb, tolerances, fixing, block_state, sides, thread_activity.min_owner);
+    }
+    if (sides.lower_can_tighten && max_count == 1 && thread_activity.max_owner >= 0 &&
+        !(min_pushed && thread_activity.max_owner == thread_activity.min_owner)) {
+      push_entry_bounds<i_t, f_t, upper, lower>(
+        pb, tolerances, fixing, block_state, sides, thread_activity.max_owner);
+    }
+  }
+}
+
+// Step 2, one short row with the useful sides (upper, lower). One warp per row: its lanes stride
+// over the row's entries to sum the activities of the useful sides, one warp reduction per
+// activity gives every lane the totals, then the lanes push the bounds the row implies.
+template <typename i_t, typename f_t, bool upper, bool lower>
+__device__ void process_short_row(const typename problem_t<i_t, f_t>::view_t& pb,
+                                  const propagation_tolerances_t<f_t>& tolerances,
+                                  const block_view_t<i_t, f_t>& fixing,
+                                  block_state_t<i_t>& block_state,
+                                  i_t row,
+                                  i_t min_count,
+                                  i_t max_count,
+                                  f_t cnst_lb,
+                                  f_t cnst_ub)
+{
+  const i_t lane             = threadIdx.x % warp_size;
+  const auto thread_activity = thread_compute_activity<i_t, f_t, upper, lower>(
+    pb, tolerances, fixing, row, min_count, max_count, lane, warp_size);
+  f_t min_sum = 0;
+  f_t max_sum = 0;
+  if constexpr (upper && lower) {
+    const auto sums =
+      warp_compute_activity_and_distribute(thread_activity.min_sum, thread_activity.max_sum);
+    min_sum = sums.min;
+    max_sum = sums.max;
+  } else if constexpr (upper) {
+    min_sum = warp_compute_activity_and_distribute(thread_activity.min_sum);
+  } else {
+    max_sum = warp_compute_activity_and_distribute(thread_activity.max_sum);
+  }
+  push_row_bounds<i_t, f_t, upper, lower>(pb,
+                                          tolerances,
+                                          fixing,
+                                          block_state,
+                                          row,
+                                          min_count,
+                                          max_count,
+                                          cnst_lb,
+                                          cnst_ub,
+                                          min_sum,
+                                          max_sum,
+                                          thread_activity,
+                                          lane == 0,
+                                          lane,
+                                          static_cast<i_t>(warp_size));
+}
+
+// Step 2, short rows: each warp takes its rows from the list and splits them by their useful
+// sides. A row without a useful side can do nothing and is not read.
 template <typename i_t, typename f_t>
 __device__ void process_short_rows(const typename problem_t<i_t, f_t>::view_t& pb,
                                    const propagation_tolerances_t<f_t>& tolerances,
                                    const block_view_t<i_t, f_t>& fixing,
                                    block_state_t<i_t>& block_state)
 {
-  using f_t2        = typename type_2<f_t>::type;
   const i_t warp    = threadIdx.x / warp_size;
-  const i_t lane    = threadIdx.x % warp_size;
   const i_t n_warps = blockDim.x / warp_size;
   for (i_t i = warp; i < block_state.n_short_rows; i += n_warps) {
-    const i_t row       = fixing.changed_rows_list[i];
-    const i_t min_count = fixing.min_activity_infinite_count[row];
-    const i_t max_count = fixing.max_activity_infinite_count[row];
-    const f_t cnst_lb   = pb.constraint_lower_bounds[row];
-    const f_t cnst_ub   = pb.constraint_upper_bounds[row];
-    // A side of the row is useful when it can tighten a bound or be violated: its bound is
-    // finite and its activity has at most one infinite term. The upper side works with the
-    // minimum activity, the lower side with the maximum activity. Only the activity of a useful
-    // side is computed.
+    const i_t row                = fixing.changed_rows_list[i];
+    const i_t min_count          = fixing.min_activity_infinite_count[row];
+    const i_t max_count          = fixing.max_activity_infinite_count[row];
+    const f_t cnst_lb            = pb.constraint_lower_bounds[row];
+    const f_t cnst_ub            = pb.constraint_upper_bounds[row];
     const bool upper_side_useful = isfinite(cnst_ub) && min_count <= 1;
     const bool lower_side_useful = isfinite(cnst_lb) && max_count <= 1;
     if (!upper_side_useful && !lower_side_useful) { continue; }
-    row_share_t<i_t, f_t> thread_activity;
-    activity_sums_t<f_t> row_activity{0, 0};
     if (upper_side_useful && lower_side_useful) {
-      thread_activity = thread_compute_activity<i_t, f_t, true, true>(
-        pb, tolerances, fixing, row, min_count, max_count, lane, warp_size);
-      row_activity =
-        warp_compute_activity_and_distribute(thread_activity.min_sum, thread_activity.max_sum);
+      process_short_row<i_t, f_t, true, true>(
+        pb, tolerances, fixing, block_state, row, min_count, max_count, cnst_lb, cnst_ub);
     } else if (upper_side_useful) {
-      thread_activity = thread_compute_activity<i_t, f_t, true, false>(
-        pb, tolerances, fixing, row, min_count, max_count, lane, warp_size);
-      row_activity.min = warp_compute_activity_and_distribute(thread_activity.min_sum);
+      process_short_row<i_t, f_t, true, false>(
+        pb, tolerances, fixing, block_state, row, min_count, max_count, cnst_lb, cnst_ub);
     } else {
-      thread_activity = thread_compute_activity<i_t, f_t, false, true>(
-        pb, tolerances, fixing, row, min_count, max_count, lane, warp_size);
-      row_activity.max = warp_compute_activity_and_distribute(thread_activity.max_sum);
-    }
-    // The row's activities, each {finite sum, number of infinite terms}. An activity that was
-    // not computed is given two infinite terms: it then implies no bound and proves no side
-    // satisfied or violated.
-    const f_t2 min_act = upper_side_useful ? f_t2{row_activity.min, f_t(min_count)} : f_t2{0, 2};
-    const f_t2 max_act = lower_side_useful ? f_t2{row_activity.max, f_t(max_count)} : f_t2{0, 2};
-    const f_t row_tolerance =
-      get_cstr_tolerance<i_t, f_t>(cnst_lb, cnst_ub, tolerances.absolute, tolerances.relative);
-    // A useful side can tighten unless the other activity, when it was computed, shows that
-    // every point of the domain satisfies it.
-    const bool upper_side =
-      upper_side_useful && !(max_activity_value(max_act) < cnst_ub + row_tolerance);
-    const bool lower_side =
-      lower_side_useful && !(min_activity_value(min_act) > cnst_lb - row_tolerance);
-    if (lane == 0) {
-      if (upper_side_useful) { fixing.min_activity_finite_sum[row] = row_activity.min; }
-      if (lower_side_useful) { fixing.max_activity_finite_sum[row] = row_activity.max; }
-      if (is_row_infeasible(min_act, max_act, cnst_lb, cnst_ub, row_tolerance)) {
-        block_state.infeasible = 1;
-      }
-    }
-    // Merges the bounds the row implies for the variable of matrix entry k into the variable's
-    // next-round bounds, and collects the variable, once, if they tighten it.
-    const auto push_bounds = [&](i_t k) {
-      const f_t coeff = pb.coefficients[k];
-      if (!is_in_activity(coeff, tolerances) || !can_deduce_bound(coeff, tolerances)) { return; }
-      const i_t var      = pb.variables[k];
-      const auto old_bnd = thrust::make_pair(fixing.lb[var], fixing.ub[var]);
-      if (is_fixed(thrust::get<0>(old_bnd), thrust::get<1>(old_bnd), tolerances)) { return; }
-      const bool is_int = pb.variable_types[var] == var_t::INTEGER;
-      const auto bnd    = tighten_with_row<i_t, f_t>(
-        tolerances, coeff, min_act, max_act, cnst_lb, cnst_ub, is_int, old_bnd, old_bnd);
-      const bool lb_tighter = thrust::get<0>(bnd) > thrust::get<0>(old_bnd);
-      const bool ub_tighter = thrust::get<1>(bnd) < thrust::get<1>(old_bnd);
-      if (lb_tighter) { atomic_max(&fixing.next_round_lb[var], thrust::get<0>(bnd)); }
-      if (ub_tighter) { atomic_min(&fixing.next_round_ub[var], thrust::get<1>(bnd)); }
-      if ((lb_tighter || ub_tighter) &&
-          atomicExch(&fixing.var_is_tightened[var], i_t{tightened}) == i_t{not_tightened}) {
-        fixing.tightened_vars_list[atomicAdd(&block_state.n_tightened, 1)] = var;
-      }
-    };
-    if ((upper_side && min_count == 0) || (lower_side && max_count == 0)) {
-      // Some side has no infinite term: every variable of the row may get a bound.
-      for (i_t k = pb.offsets[row] + lane; k < pb.offsets[row + 1]; k += warp_size) {
-        push_bounds(k);
-      }
-    } else {
-      // A side with exactly one infinite term can tighten the variable of that term only: the
-      // thread that met the term pushes it, once when the same entry is single on both sides.
-      const bool min_pushed = upper_side && min_count == 1 && thread_activity.min_owner >= 0;
-      if (min_pushed) { push_bounds(thread_activity.min_owner); }
-      if (lower_side && max_count == 1 && thread_activity.max_owner >= 0 &&
-          !(min_pushed && thread_activity.max_owner == thread_activity.min_owner)) {
-        push_bounds(thread_activity.max_owner);
-      }
+      process_short_row<i_t, f_t, false, true>(
+        pb, tolerances, fixing, block_state, row, min_count, max_count, cnst_lb, cnst_ub);
     }
     // The lanes that pushed and the lanes that had nothing to push leave the row as separate
     // groups, and nothing below brings them together before the next row's reduction, whose
@@ -414,110 +520,122 @@ __device__ void process_short_rows(const typename problem_t<i_t, f_t>::view_t& p
   }
 }
 
-// Step 2, long rows. One row at a time; all threads of the block stride over its entries.
-// Called by every thread of the block: it contains __syncthreads().
+// Step 2, one long row with the useful sides (upper, lower). All threads of the block stride
+// over its entries; the warps' sums go through warp_min_sum / warp_max_sum (one entry per warp)
+// to a second reduction that every warp does in the same order, so all threads get the same
+// totals. Called by every thread of the block: it contains __syncthreads().
+template <typename i_t, typename f_t, bool upper, bool lower>
+__device__ void process_long_row(const typename problem_t<i_t, f_t>::view_t& pb,
+                                 const propagation_tolerances_t<f_t>& tolerances,
+                                 const block_view_t<i_t, f_t>& fixing,
+                                 block_state_t<i_t>& block_state,
+                                 i_t row,
+                                 i_t min_count,
+                                 i_t max_count,
+                                 f_t cnst_lb,
+                                 f_t cnst_ub,
+                                 f_t* warp_min_sum,
+                                 f_t* warp_max_sum)
+{
+  const i_t warp    = threadIdx.x / warp_size;
+  const i_t lane    = threadIdx.x % warp_size;
+  const i_t n_warps = blockDim.x / warp_size;
+  const auto thread_activity =
+    thread_compute_activity<i_t, f_t, upper, lower>(pb,
+                                                    tolerances,
+                                                    fixing,
+                                                    row,
+                                                    min_count,
+                                                    max_count,
+                                                    static_cast<i_t>(threadIdx.x),
+                                                    static_cast<i_t>(blockDim.x));
+  const auto warp_sums =
+    warp_compute_activity_and_distribute(thread_activity.min_sum, thread_activity.max_sum);
+  if (lane == 0) {
+    warp_min_sum[warp] = warp_sums.min;
+    warp_max_sum[warp] = warp_sums.max;
+  }
+  __syncthreads();
+  const auto row_activity =
+    warp_compute_activity_and_distribute(lane < n_warps ? warp_min_sum[lane] : f_t{0},
+                                         lane < n_warps ? warp_max_sum[lane] : f_t{0},
+                                         n_warps);
+  push_row_bounds<i_t, f_t, upper, lower>(pb,
+                                          tolerances,
+                                          fixing,
+                                          block_state,
+                                          row,
+                                          min_count,
+                                          max_count,
+                                          cnst_lb,
+                                          cnst_ub,
+                                          row_activity.min,
+                                          row_activity.max,
+                                          thread_activity,
+                                          threadIdx.x == 0,
+                                          static_cast<i_t>(threadIdx.x),
+                                          static_cast<i_t>(blockDim.x));
+  __syncthreads();  // warp_min_sum and warp_max_sum are reused by the next row
+}
+
+// Step 2, long rows: one row at a time for the whole block, split by its useful sides as the
+// short rows are. The tests are the same for every thread of the block, so all threads take the
+// same case and the same barriers.
 template <typename i_t, typename f_t>
 __device__ void process_long_rows(const typename problem_t<i_t, f_t>::view_t& pb,
                                   const propagation_tolerances_t<f_t>& tolerances,
                                   const block_view_t<i_t, f_t>& fixing,
                                   block_state_t<i_t>& block_state)
 {
-  using f_t2 = typename type_2<f_t>::type;
   __shared__ f_t warp_min_sum[max_warps];
   __shared__ f_t warp_max_sum[max_warps];
 
-  const i_t warp    = threadIdx.x / warp_size;
-  const i_t lane    = threadIdx.x % warp_size;
-  const i_t n_warps = blockDim.x / warp_size;
   for (i_t i = 0; i < block_state.n_long_rows; ++i) {
-    const i_t row       = fixing.changed_rows_list[pb.n_constraints - 1 - i];
-    const i_t min_count = fixing.min_activity_infinite_count[row];
-    const i_t max_count = fixing.max_activity_infinite_count[row];
-    const f_t cnst_lb   = pb.constraint_lower_bounds[row];
-    const f_t cnst_ub   = pb.constraint_upper_bounds[row];
-    // As for the short rows: only the activity of a useful side is computed. What follows is
-    // the same for every thread of the block up to the pushes, so all threads take the same
-    // exits and barriers.
+    const i_t row                = fixing.changed_rows_list[pb.n_constraints - 1 - i];
+    const i_t min_count          = fixing.min_activity_infinite_count[row];
+    const i_t max_count          = fixing.max_activity_infinite_count[row];
+    const f_t cnst_lb            = pb.constraint_lower_bounds[row];
+    const f_t cnst_ub            = pb.constraint_upper_bounds[row];
     const bool upper_side_useful = isfinite(cnst_ub) && min_count <= 1;
     const bool lower_side_useful = isfinite(cnst_lb) && max_count <= 1;
     if (!upper_side_useful && !lower_side_useful) { continue; }
-    const auto thread_activity = thread_compute_activity<i_t, f_t>(pb,
-                                                                   tolerances,
-                                                                   fixing,
-                                                                   row,
-                                                                   upper_side_useful,
-                                                                   lower_side_useful,
-                                                                   min_count,
-                                                                   max_count,
-                                                                   static_cast<i_t>(threadIdx.x),
-                                                                   static_cast<i_t>(blockDim.x));
-    const auto warp_sums =
-      warp_compute_activity_and_distribute(thread_activity.min_sum, thread_activity.max_sum);
-    if (lane == 0) {
-      warp_min_sum[warp] = warp_sums.min;
-      warp_max_sum[warp] = warp_sums.max;
-    }
-    __syncthreads();
-    // Every warp sums the warp totals in the same order, so all threads get the same total.
-    const auto row_activity =
-      warp_compute_activity_and_distribute(lane < n_warps ? warp_min_sum[lane] : f_t{0},
-                                           lane < n_warps ? warp_max_sum[lane] : f_t{0},
-                                           n_warps);
-    // The row's activities, each {finite sum, number of infinite terms}; one that was not
-    // computed is given two infinite terms, as for the short rows.
-    const f_t2 min_act = upper_side_useful ? f_t2{row_activity.min, f_t(min_count)} : f_t2{0, 2};
-    const f_t2 max_act = lower_side_useful ? f_t2{row_activity.max, f_t(max_count)} : f_t2{0, 2};
-    const f_t row_tolerance =
-      get_cstr_tolerance<i_t, f_t>(cnst_lb, cnst_ub, tolerances.absolute, tolerances.relative);
-    // A useful side can tighten unless the other activity, when it was computed, shows that
-    // every point of the domain satisfies it.
-    const bool upper_side =
-      upper_side_useful && !(max_activity_value(max_act) < cnst_ub + row_tolerance);
-    const bool lower_side =
-      lower_side_useful && !(min_activity_value(min_act) > cnst_lb - row_tolerance);
-    if (threadIdx.x == 0) {
-      if (upper_side_useful) { fixing.min_activity_finite_sum[row] = row_activity.min; }
-      if (lower_side_useful) { fixing.max_activity_finite_sum[row] = row_activity.max; }
-      if (is_row_infeasible(min_act, max_act, cnst_lb, cnst_ub, row_tolerance)) {
-        block_state.infeasible = 1;
-      }
-    }
-    // Merges the bounds the row implies for the variable of matrix entry k into the variable's
-    // next-round bounds, and collects the variable, once, if they tighten it.
-    const auto push_bounds = [&](i_t k) {
-      const f_t coeff = pb.coefficients[k];
-      if (!is_in_activity(coeff, tolerances) || !can_deduce_bound(coeff, tolerances)) { return; }
-      const i_t var      = pb.variables[k];
-      const auto old_bnd = thrust::make_pair(fixing.lb[var], fixing.ub[var]);
-      if (is_fixed(thrust::get<0>(old_bnd), thrust::get<1>(old_bnd), tolerances)) { return; }
-      const bool is_int = pb.variable_types[var] == var_t::INTEGER;
-      const auto bnd    = tighten_with_row<i_t, f_t>(
-        tolerances, coeff, min_act, max_act, cnst_lb, cnst_ub, is_int, old_bnd, old_bnd);
-      const bool lb_tighter = thrust::get<0>(bnd) > thrust::get<0>(old_bnd);
-      const bool ub_tighter = thrust::get<1>(bnd) < thrust::get<1>(old_bnd);
-      if (lb_tighter) { atomic_max(&fixing.next_round_lb[var], thrust::get<0>(bnd)); }
-      if (ub_tighter) { atomic_min(&fixing.next_round_ub[var], thrust::get<1>(bnd)); }
-      if ((lb_tighter || ub_tighter) &&
-          atomicExch(&fixing.var_is_tightened[var], i_t{tightened}) == i_t{not_tightened}) {
-        fixing.tightened_vars_list[atomicAdd(&block_state.n_tightened, 1)] = var;
-      }
-    };
-    if ((upper_side && min_count == 0) || (lower_side && max_count == 0)) {
-      // Some side has no infinite term: every variable of the row may get a bound.
-      for (i_t k = pb.offsets[row] + threadIdx.x; k < pb.offsets[row + 1]; k += blockDim.x) {
-        push_bounds(k);
-      }
+    if (upper_side_useful && lower_side_useful) {
+      process_long_row<i_t, f_t, true, true>(pb,
+                                             tolerances,
+                                             fixing,
+                                             block_state,
+                                             row,
+                                             min_count,
+                                             max_count,
+                                             cnst_lb,
+                                             cnst_ub,
+                                             warp_min_sum,
+                                             warp_max_sum);
+    } else if (upper_side_useful) {
+      process_long_row<i_t, f_t, true, false>(pb,
+                                              tolerances,
+                                              fixing,
+                                              block_state,
+                                              row,
+                                              min_count,
+                                              max_count,
+                                              cnst_lb,
+                                              cnst_ub,
+                                              warp_min_sum,
+                                              warp_max_sum);
     } else {
-      // A side with exactly one infinite term can tighten the variable of that term only: the
-      // thread that met the term pushes it, once when the same entry is single on both sides.
-      const bool min_pushed = upper_side && min_count == 1 && thread_activity.min_owner >= 0;
-      if (min_pushed) { push_bounds(thread_activity.min_owner); }
-      if (lower_side && max_count == 1 && thread_activity.max_owner >= 0 &&
-          !(min_pushed && thread_activity.max_owner == thread_activity.min_owner)) {
-        push_bounds(thread_activity.max_owner);
-      }
+      process_long_row<i_t, f_t, false, true>(pb,
+                                              tolerances,
+                                              fixing,
+                                              block_state,
+                                              row,
+                                              min_count,
+                                              max_count,
+                                              cnst_lb,
+                                              cnst_ub,
+                                              warp_min_sum,
+                                              warp_max_sum);
     }
-    __syncthreads();  // warp_min_sum and warp_max_sum are reused by the next row
   }
 }
 
