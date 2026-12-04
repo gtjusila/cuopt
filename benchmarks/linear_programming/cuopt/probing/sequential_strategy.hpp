@@ -51,7 +51,7 @@ class sequential_strategy_t : public probing_strategy_t {
       status[s] = bp_.infeas_constraints_count > 0                               ? infeasible
                   : termination == mip::termination_criterion_t::ITERATION_LIMIT ? round_limit
                                                                                  : converged;
-      results.save(s, bp_.upd, problem_);
+      results.save(s, bp_.upd, *problem_.handle_ptr);
     }
     raft::copy(results.status.data(), status.data(), status.size(), stream);
     raft::copy(results.rounds.data(), rounds.data(), rounds.size(), stream);

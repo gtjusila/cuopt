@@ -36,17 +36,17 @@ class block_per_fixing_strategy_t : public probing_strategy_t {
     const propagator_t::result_t result{results.lb.data(),
                                         results.ub.data(),
                                         results.activities.min_sum.data(),
-                                        results.activities.min_infinite.data(),
+                                        results.activities.min_infinite_count.data(),
                                         results.activities.max_sum.data(),
-                                        results.activities.max_infinite.data(),
+                                        results.activities.max_infinite_count.data(),
                                         results.status.data(),
                                         results.rounds.data()};
     const propagator_t::initial_state_t initial{root.lb.data(),
                                                 root.ub.data(),
                                                 root.activities.min_sum.data(),
-                                                root.activities.min_infinite.data(),
+                                                root.activities.min_infinite_count.data(),
                                                 root.activities.max_sum.data(),
-                                                root.activities.max_infinite.data()};
+                                                root.activities.max_infinite_count.data()};
     std::vector<propagator_t::fixing_t> propagator_fixings;
     for (const auto& fixing : fixings) {
       propagator_fixings.push_back({fixing.variable, fixing.value});

@@ -99,7 +99,6 @@
 #include <limits>
 #include <memory>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -271,15 +270,12 @@ probing_root_t make_device_root(mip::problem_t<i_t, f_t>& problem,
                       cuopt::device_copy(bp.upd.lb, stream),
                       cuopt::device_copy(bp.upd.ub, stream),
                       activities_t(problem.n_constraints, stream)};
-  const auto stale = encode_activities(problem,
-                                       bp.upd.lb.data(),
-                                       bp.upd.ub.data(),
-                                       bp.upd.min_activity.data(),
-                                       bp.upd.max_activity.data(),
-                                       1,
-                                       root.activities,
-                                       0);
-  if (stale != 0) { throw std::runtime_error("root activities disagree with the root bounds"); }
+  split_activities(bp.upd.min_activity.data(),
+                   bp.upd.max_activity.data(),
+                   problem.n_constraints,
+                   root.activities,
+                   0,
+                   *problem.handle_ptr);
   problem.handle_ptr->sync_stream();
   return root;
 }
@@ -448,10 +444,10 @@ std::uint64_t checksum_results(const probing_results_t& results,
 // --long-rows: the rows longer than long_row, with the infinite terms of their root activities.
 void print_long_rows(const probing_root_t& root, i_t long_row, const raft::handle_t& handle)
 {
-  const auto stream       = handle.get_stream();
-  const auto min_infinite = cuopt::host_copy(root.activities.min_infinite, stream);
-  const auto max_infinite = cuopt::host_copy(root.activities.max_infinite, stream);
-  const auto& p           = root.host;
+  const auto stream    = handle.get_stream();
+  const auto min_count = cuopt::host_copy(root.activities.min_infinite_count, stream);
+  const auto max_count = cuopt::host_copy(root.activities.max_infinite_count, stream);
+  const auto& p        = root.host;
   std::cout << "rows longer than " << long_row
             << ": row, length, lower side, upper side, infinite terms in min activity, in max "
                "activity\n";
@@ -459,8 +455,7 @@ void print_long_rows(const probing_root_t& root, i_t long_row, const raft::handl
     const i_t length = p.offsets[row + 1] - p.offsets[row];
     if (length <= long_row) { continue; }
     std::cout << "  " << row << ", " << length << ", " << p.row_lower[row] << ", "
-              << p.row_upper[row] << ", " << mip::infinite_term_count(min_infinite[row]) << ", "
-              << mip::infinite_term_count(max_infinite[row]) << '\n';
+              << p.row_upper[row] << ", " << min_count[row] << ", " << max_count[row] << '\n';
   }
   std::cout << '\n';
 }
@@ -625,7 +620,6 @@ int main(int argc, char** argv)
   struct totals_t {
     probing_timing_t timing;
     long long converged{0}, infeasible{0}, round_limit{0};
-    std::size_t stale_activity_rows{0};
     comparison_t comparison;
     std::uint64_t checksum{0};
   };
@@ -641,7 +635,6 @@ int main(int argc, char** argv)
     for (auto& total : totals) {
       total.timing    = probing_timing_t{};
       total.converged = total.infeasible = total.round_limit = 0;
-      total.stale_activity_rows                              = 0;
       total.checksum                                         = 0;
     }
     for (auto& times : batch_times) {
@@ -651,10 +644,8 @@ int main(int argc, char** argv)
       const std::size_t end = std::min(begin + batch_size, fixings.size());
       const std::vector<fixing_t> batch(fixings.begin() + begin, fixings.begin() + end);
       for (std::size_t k = 0; k < strategies.size(); ++k) {
-        results->stale_activity_rows = 0;
-        const auto timing            = strategies[k]->run(root, batch, *results);
-        auto& total                  = totals[k];
-        total.stale_activity_rows += results->stale_activity_rows;
+        const auto timing = strategies[k]->run(root, batch, *results);
+        auto& total       = totals[k];
         total.timing.propagation_seconds += timing.propagation_seconds;
         batch_times[k].push_back(timing.propagation_seconds);
         total.timing.setup_seconds += timing.setup_seconds;
@@ -710,10 +701,6 @@ int main(int argc, char** argv)
                 << ", round limit " << total.round_limit;
     }
     if (options.checksum) { std::cout << "; checksum " << std::hex << total.checksum << std::dec; }
-    if (total.stale_activity_rows > 0) {
-      std::cout << "; " << total.stale_activity_rows
-                << " saved row activities older than the final bounds";
-    }
     std::cout << '\n';
     if (options.per_batch) {
       const auto& times = batch_times[k];
