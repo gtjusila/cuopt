@@ -21,7 +21,6 @@
 #include <cub/warp/warp_reduce.cuh>
 
 #include <thrust/fill.h>
-#include <thrust/pair.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -562,32 +561,37 @@ __device__ void commit_next_round_bounds(const propagation_tolerances_t<f_t>& to
 {
   constexpr f_t inf = std::numeric_limits<f_t>::infinity();
   for (i_t i = threadIdx.x; i < block_state.n_candidates; i += blockDim.x) {
-    const i_t var      = fixing_data.candidate_vars_list[i];
-    const auto old_bnd = thrust::make_pair(fixing_data.lb[var], fixing_data.ub[var]);
-    const auto bnd =
-      thrust::make_pair(max(thrust::get<0>(old_bnd), fixing_data.next_round_lb[var]),
-                        min(thrust::get<1>(old_bnd), fixing_data.next_round_ub[var]));
+    const i_t var                  = fixing_data.candidate_vars_list[i];
+    const f_t old_lb               = fixing_data.lb[var];
+    const f_t old_ub               = fixing_data.ub[var];
+    f_t new_lb                     = max(old_lb, fixing_data.next_round_lb[var]);
+    f_t new_ub                     = min(old_ub, fixing_data.next_round_ub[var]);
     fixing_data.next_round_lb[var] = -inf;
     fixing_data.next_round_ub[var] = inf;
 
-    const auto commit = commit_bounds(tolerances, bnd, old_bnd);
-    if (commit.infeasible) {
+    if (new_lb > new_ub + tolerances.absolute) {
       block_state.infeasible = 1;
       continue;
     }
-    if (!commit.lb_changed && !commit.ub_changed) {
+    // A crossing within the tolerance must not be stored as an inverted interval.
+    new_lb = min(new_lb, old_ub);
+    new_ub = max(new_ub, new_lb);
+
+    const bool lb_changed = new_lb - old_lb > tolerances.bound_update;
+    const bool ub_changed = old_ub - new_ub > tolerances.bound_update;
+    if (!lb_changed && !ub_changed) {
       fixing_data.var_state[var] = no_candidate;
       continue;
     }
-    const bool lb_finite = isinf(thrust::get<0>(old_bnd)) && !isinf(commit.lb);
-    const bool ub_finite = isinf(thrust::get<1>(old_bnd)) && !isinf(commit.ub);
+    const bool lb_finite = isinf(old_lb) && !isinf(new_lb);
+    const bool ub_finite = isinf(old_ub) && !isinf(new_ub);
     if (lb_finite || ub_finite) {
       fixing_data.var_state[var] = lb_finite && ub_finite ? both_became_finite
                                    : lb_finite            ? lb_became_finite
                                                           : ub_became_finite;
     }
-    fixing_data.lb[var]                                                 = commit.lb;
-    fixing_data.ub[var]                                                 = commit.ub;
+    if (lb_changed) { fixing_data.lb[var] = new_lb; }
+    if (ub_changed) { fixing_data.ub[var] = new_ub; }
     fixing_data.changed_vars_list[atomicAdd(&block_state.n_changed, 1)] = var;
   }
 }

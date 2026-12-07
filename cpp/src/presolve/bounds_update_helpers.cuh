@@ -11,6 +11,7 @@
 #include <mip_heuristics/problem/problem.cuh>
 #include <mip_heuristics/utils.cuh>
 #include "bounds_update_data.cuh"
+#include "propagation_rules_experiment.cuh"
 
 #include <limits>
 
