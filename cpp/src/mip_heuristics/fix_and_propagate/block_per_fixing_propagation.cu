@@ -442,15 +442,15 @@ __device__ void push_row_bounds(const typename problem_t<i_t, f_t>::view_t& pb,
 // over the row's entries to sum the activities of the useful sides, one warp reduction per
 // activity gives every lane the totals, then the lanes push the bounds the row implies.
 template <typename i_t, typename f_t, bool upper, bool lower>
-__device__ void process_short_row(const typename problem_t<i_t, f_t>::view_t& pb,
-                                  const propagation_tolerances_t<f_t>& tolerances,
-                                  const block_view_t<i_t, f_t>& fixing,
-                                  block_state_t<i_t>& block_state,
-                                  i_t row,
-                                  i_t min_count,
-                                  i_t max_count,
-                                  f_t cnst_lb,
-                                  f_t cnst_ub)
+__device__ void process_short_row_inner(const typename problem_t<i_t, f_t>::view_t& pb,
+                                        const propagation_tolerances_t<f_t>& tolerances,
+                                        const block_view_t<i_t, f_t>& fixing,
+                                        block_state_t<i_t>& block_state,
+                                        i_t row,
+                                        i_t min_count,
+                                        i_t max_count,
+                                        f_t cnst_lb,
+                                        f_t cnst_ub)
 {
   const i_t lane             = threadIdx.x % warp_size;
   const auto thread_activity = thread_compute_activity<i_t, f_t, upper, lower>(
@@ -504,13 +504,13 @@ __device__ void process_short_rows(const typename problem_t<i_t, f_t>::view_t& p
     const bool lower_side_useful = isfinite(cnst_lb) && max_count <= 1;
     if (!upper_side_useful && !lower_side_useful) { continue; }
     if (upper_side_useful && lower_side_useful) {
-      process_short_row<i_t, f_t, true, true>(
+      process_short_row_inner<i_t, f_t, true, true>(
         pb, tolerances, fixing, block_state, row, min_count, max_count, cnst_lb, cnst_ub);
     } else if (upper_side_useful) {
-      process_short_row<i_t, f_t, true, false>(
+      process_short_row_inner<i_t, f_t, true, false>(
         pb, tolerances, fixing, block_state, row, min_count, max_count, cnst_lb, cnst_ub);
     } else {
-      process_short_row<i_t, f_t, false, true>(
+      process_short_row_inner<i_t, f_t, false, true>(
         pb, tolerances, fixing, block_state, row, min_count, max_count, cnst_lb, cnst_ub);
     }
     // The lanes that pushed and the lanes that had nothing to push leave the row as separate
@@ -525,17 +525,17 @@ __device__ void process_short_rows(const typename problem_t<i_t, f_t>::view_t& p
 // to a second reduction that every warp does in the same order, so all threads get the same
 // totals. Called by every thread of the block: it contains __syncthreads().
 template <typename i_t, typename f_t, bool upper, bool lower>
-__device__ void process_long_row(const typename problem_t<i_t, f_t>::view_t& pb,
-                                 const propagation_tolerances_t<f_t>& tolerances,
-                                 const block_view_t<i_t, f_t>& fixing,
-                                 block_state_t<i_t>& block_state,
-                                 i_t row,
-                                 i_t min_count,
-                                 i_t max_count,
-                                 f_t cnst_lb,
-                                 f_t cnst_ub,
-                                 f_t* warp_min_sum,
-                                 f_t* warp_max_sum)
+__device__ void process_long_row_inner(const typename problem_t<i_t, f_t>::view_t& pb,
+                                       const propagation_tolerances_t<f_t>& tolerances,
+                                       const block_view_t<i_t, f_t>& fixing,
+                                       block_state_t<i_t>& block_state,
+                                       i_t row,
+                                       i_t min_count,
+                                       i_t max_count,
+                                       f_t cnst_lb,
+                                       f_t cnst_ub,
+                                       f_t* warp_min_sum,
+                                       f_t* warp_max_sum)
 {
   const i_t warp    = threadIdx.x / warp_size;
   const i_t lane    = threadIdx.x % warp_size;
@@ -600,41 +600,41 @@ __device__ void process_long_rows(const typename problem_t<i_t, f_t>::view_t& pb
     const bool lower_side_useful = isfinite(cnst_lb) && max_count <= 1;
     if (!upper_side_useful && !lower_side_useful) { continue; }
     if (upper_side_useful && lower_side_useful) {
-      process_long_row<i_t, f_t, true, true>(pb,
-                                             tolerances,
-                                             fixing,
-                                             block_state,
-                                             row,
-                                             min_count,
-                                             max_count,
-                                             cnst_lb,
-                                             cnst_ub,
-                                             warp_min_sum,
-                                             warp_max_sum);
+      process_long_row_inner<i_t, f_t, true, true>(pb,
+                                                   tolerances,
+                                                   fixing,
+                                                   block_state,
+                                                   row,
+                                                   min_count,
+                                                   max_count,
+                                                   cnst_lb,
+                                                   cnst_ub,
+                                                   warp_min_sum,
+                                                   warp_max_sum);
     } else if (upper_side_useful) {
-      process_long_row<i_t, f_t, true, false>(pb,
-                                              tolerances,
-                                              fixing,
-                                              block_state,
-                                              row,
-                                              min_count,
-                                              max_count,
-                                              cnst_lb,
-                                              cnst_ub,
-                                              warp_min_sum,
-                                              warp_max_sum);
+      process_long_row_inner<i_t, f_t, true, false>(pb,
+                                                    tolerances,
+                                                    fixing,
+                                                    block_state,
+                                                    row,
+                                                    min_count,
+                                                    max_count,
+                                                    cnst_lb,
+                                                    cnst_ub,
+                                                    warp_min_sum,
+                                                    warp_max_sum);
     } else {
-      process_long_row<i_t, f_t, false, true>(pb,
-                                              tolerances,
-                                              fixing,
-                                              block_state,
-                                              row,
-                                              min_count,
-                                              max_count,
-                                              cnst_lb,
-                                              cnst_ub,
-                                              warp_min_sum,
-                                              warp_max_sum);
+      process_long_row_inner<i_t, f_t, false, true>(pb,
+                                                    tolerances,
+                                                    fixing,
+                                                    block_state,
+                                                    row,
+                                                    min_count,
+                                                    max_count,
+                                                    cnst_lb,
+                                                    cnst_ub,
+                                                    warp_min_sum,
+                                                    warp_max_sum);
     }
   }
 }
