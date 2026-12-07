@@ -47,13 +47,13 @@ struct propagation_tolerances_t {
   // Naive propagator only. Continuous updates must also exceed this fraction of the domain
   // width, so a continuous variable with an infinite bound is never tightened; 0 disables.
   f_t min_continuous_reduction{0};
-  // Naive propagator only. A coefficient with |a| < coefficient_zero is treated as absent from
+  // Naive propagator only. A coefficient with |a| < coeff_activity_zero is treated as absent from
   // its row; 0 keeps every nonzero coefficient.
-  f_t coefficient_zero{f_t{1e-9}};
-  // Naive propagator only. A coefficient with |a| <= min_deduction_coefficient still counts in
+  f_t coeff_activity_zero{f_t{1e-9}};
+  // Naive propagator only. A coefficient with |a| <= coeff_deduction_zero still counts in
   // the row activity but derives no bound for its variable: dividing the rounding error of the
   // activity by a small coefficient can exceed the integrality tolerance. 0 disables.
-  f_t min_deduction_coefficient{f_t{1e-5}};
+  f_t coeff_deduction_zero{f_t{1e-5}};
   // Naive propagator and CPU reference. A candidate bound with |bound| > max_candidate_bound is
   // discarded before integer rounding and before it is merged with the current bound, mirroring
   // the semi_continuous_big_m guard of bound_presolve_t (which instead checks the merged bound).

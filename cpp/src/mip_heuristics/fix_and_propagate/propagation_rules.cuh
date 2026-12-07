@@ -28,19 +28,21 @@
 namespace cuopt::mathematical_optimization::mip {
 
 template <typename f_t>
-inline __device__ bool is_in_activity(f_t coeff, const propagation_tolerances_t<f_t>& tolerances)
+inline __device__ bool is_coeff_activity_zero(f_t coeff,
+                                              const propagation_tolerances_t<f_t>& tolerances)
 {
-  return abs(coeff) >= tolerances.coefficient_zero;
+  return abs(coeff) < tolerances.coeff_activity_zero;
 }
 
 template <typename f_t>
-inline __device__ bool can_deduce_bound(f_t coeff, const propagation_tolerances_t<f_t>& tolerances)
+inline __device__ bool is_coeff_deduction_zero(f_t coeff,
+                                               const propagation_tolerances_t<f_t>& tolerances)
 {
-  return abs(coeff) > tolerances.min_deduction_coefficient;
+  return abs(coeff) <= tolerances.coeff_deduction_zero;
 }
 
 template <typename f_t>
-inline __device__ bool is_fixed(f_t lb, f_t ub, const propagation_tolerances_t<f_t>& tolerances)
+inline __device__ bool is_var_fixed(f_t lb, f_t ub, const propagation_tolerances_t<f_t>& tolerances)
 {
   return ub - lb < tolerances.zero;
 }
@@ -135,7 +137,7 @@ inline __device__ thrust::pair<f_t, f_t> tighten_with_row(
   thrust::pair<f_t, f_t> bnd,
   thrust::pair<f_t, f_t> old_bnd)
 {
-  if (!can_deduce_bound(coeff, tolerances)) { return bnd; }
+  if (is_coeff_deduction_zero(coeff, tolerances)) { return bnd; }
   constexpr f_t inf = std::numeric_limits<f_t>::infinity();
   const f_t row_tolerance =
     get_cstr_tolerance<i_t, f_t>(cnst_lb, cnst_ub, tolerances.absolute, tolerances.relative);

@@ -51,8 +51,8 @@ mip::propagation_result_t propagate_domains_naive(propagation_problem_t& p,
                                                   double tolerance)
 {
   propagation_tolerances_t tolerances{tolerance, 0.0, tolerance, tolerance};
-  tolerances.coefficient_zero          = 0.0;
-  tolerances.min_deduction_coefficient = 0.0;
+  tolerances.coeff_activity_zero  = 0.0;
+  tolerances.coeff_deduction_zero = 0.0;
   return propagate_domains_naive(p, max_rounds, tolerances);
 }
 
@@ -437,8 +437,8 @@ TEST(NaiveDomainPropagation, DefaultTolerancesFollowSolverTolerances)
   EXPECT_EQ(tolerances.bound_update, 1e-5);
   EXPECT_EQ(tolerances.zero, 1e-9);
   EXPECT_EQ(tolerances.min_continuous_reduction, 0);
-  EXPECT_EQ(tolerances.coefficient_zero, 1e-9);
-  EXPECT_EQ(tolerances.min_deduction_coefficient, 1e-5);
+  EXPECT_EQ(tolerances.coeff_activity_zero, 1e-9);
+  EXPECT_EQ(tolerances.coeff_deduction_zero, 1e-5);
   EXPECT_EQ(tolerances.max_candidate_bound, 1e10);
   EXPECT_EQ(propagation_tolerances_t{}.max_candidate_bound, 0);
 
@@ -472,10 +472,10 @@ TEST(NaiveDomainPropagation, TreatsCoefficientBelowZeroToleranceAsAbsent)
   EXPECT_EQ(p.upper, (std::vector<double>{inf, 1}));
 
   // With the threshold disabled the infinite term of x blocks the deduction on y.
-  auto keep_all                      = mip::naive_propagation_tolerances<double>();
-  keep_all.coefficient_zero          = 0;
-  keep_all.min_deduction_coefficient = 0;
-  p                                  = original;
+  auto keep_all                 = mip::naive_propagation_tolerances<double>();
+  keep_all.coeff_activity_zero  = 0;
+  keep_all.coeff_deduction_zero = 0;
+  p                             = original;
   ASSERT_EQ(propagate_domains_naive(p, -1, keep_all).status, propagation_status_t::converged);
   EXPECT_EQ(p.upper[1], 5);
 }
@@ -553,9 +553,10 @@ TEST(NaiveDomainPropagation, SmallCoefficientCountsInActivityButDerivesNoBound)
   ASSERT_EQ(propagate_domains_naive(p).status, propagation_status_t::converged);
   EXPECT_EQ(p.upper[0], 10);
 
-  auto no_band                      = mip::naive_propagation_tolerances<double>();
-  no_band.min_deduction_coefficient = 0;
-  p                                 = original;
+  auto no_band                 = mip::naive_propagation_tolerances<double>();
+  no_band.coeff_activity_zero  = 0;
+  no_band.coeff_deduction_zero = 0;
+  p                            = original;
   ASSERT_EQ(propagate_domains_naive(p, -1, no_band).status, propagation_status_t::converged);
   EXPECT_EQ(p.upper[0], 0);
 }

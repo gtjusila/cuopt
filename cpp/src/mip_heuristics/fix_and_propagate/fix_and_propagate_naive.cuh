@@ -23,15 +23,15 @@ propagation_tolerances_t<f_t> naive_propagation_tolerances(
   const typename propagation_tolerances_t<f_t>::solver_tolerances_t& solver = {})
 {
   propagation_tolerances_t<f_t> tolerances;
-  tolerances.absolute                  = solver.absolute_tolerance;
-  tolerances.relative                  = solver.relative_tolerance;
-  tolerances.integrality               = solver.integrality_tolerance;
-  tolerances.bound_update              = f_t{1e-5};
-  tolerances.zero                      = f_t{1e-9};
-  tolerances.min_continuous_reduction  = f_t{0};
-  tolerances.coefficient_zero          = f_t{1e-9};
-  tolerances.min_deduction_coefficient = f_t{1e-5};
-  tolerances.max_candidate_bound       = f_t{1e10};
+  tolerances.absolute                 = solver.absolute_tolerance;
+  tolerances.relative                 = solver.relative_tolerance;
+  tolerances.integrality              = solver.integrality_tolerance;
+  tolerances.bound_update             = f_t{1e-5};
+  tolerances.zero                     = f_t{1e-9};
+  tolerances.min_continuous_reduction = f_t{0};
+  tolerances.coeff_activity_zero      = f_t{1e-9};
+  tolerances.coeff_deduction_zero     = f_t{1e-5};
+  tolerances.max_candidate_bound      = f_t{1e10};
   return tolerances;
 }
 
@@ -54,8 +54,8 @@ propagation_tolerances_t<f_t> naive_propagation_tolerances(
 // Diagnostic bound changes exclude initial integer-domain canonicalization.
 //
 // Numerical policy:
-// - A coefficient below coefficient_zero is treated as absent from its row.
-// - A coefficient at or below min_deduction_coefficient counts in the row activity but derives
+// - A coefficient below coeff_activity_zero is treated as absent from its row.
+// - A coefficient at or below coeff_deduction_zero counts in the row activity but derives
 //   no bound for its variable.
 // - A row whose minimum (maximum) activity violates a side within the row tolerance is treated
 //   as having no slack on that side: its variables are pushed to the bounds that attain that

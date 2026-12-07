@@ -122,13 +122,15 @@ class block_per_fixing_propagator_t {
   settings_t settings_;
   // naive_propagation_tolerances() of the problem's solver tolerances.
   propagation_tolerances_t<f_t> tolerances_;
-  // Per fixing: 1 while a row / variable is on the current round's list, else 0.
-  rmm::device_uvector<i_t> row_affected_;
-  rmm::device_uvector<i_t> var_is_tightened_;
+  using bool_t = i_t;  // a flag, stored as i_t for atomicExch
+  // Per fixing: 1 while a row is on the current round's list, else 0.
+  rmm::device_uvector<bool_t> row_affected_;
+  // Per fixing: the state of a variable in the current round.
+  rmm::device_uvector<i_t> var_state_;
   // Per fixing: rows collected this round (short rows from the front, long rows from the back),
   // variables collected this round, and variables whose bounds changed in the previous round.
   rmm::device_uvector<i_t> changed_rows_list_;
-  rmm::device_uvector<i_t> tightened_vars_list_;
+  rmm::device_uvector<i_t> candidate_vars_list_;
   rmm::device_uvector<i_t> changed_vars_list_;
   // Per fixing and variable: tightest bounds pushed this round, -inf / +inf outside a round.
   rmm::device_uvector<f_t> next_round_lb_;

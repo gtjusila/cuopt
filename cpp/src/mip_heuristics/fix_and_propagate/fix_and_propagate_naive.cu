@@ -44,7 +44,7 @@ naive_activity_t<i_t, f_t> compute_naive_activity(const propagation_problem_t<i_
                                                   const std::vector<f_t>& lower,
                                                   const std::vector<f_t>& upper,
                                                   i_t row,
-                                                  f_t coefficient_zero,
+                                                  f_t coeff_activity_zero,
                                                   propagation_result_t& result)
 {
   std::vector<f_t> coefficients, minimum_bounds, maximum_bounds;
@@ -52,8 +52,8 @@ naive_activity_t<i_t, f_t> compute_naive_activity(const propagation_problem_t<i_
   for (i_t k = problem.offsets[row]; k < problem.offsets[row + 1]; ++k) {
     ++result.activity_entries_scanned;
     const f_t coeff = problem.coefficients[k];
-    // Never evaluate 0 * infinity; a coefficient below coefficient_zero is absent from the row.
-    if (coeff == 0 || std::abs(coeff) < coefficient_zero) { continue; }
+    // Never evaluate 0 * infinity; a coefficient below coeff_activity_zero is absent from the row.
+    if (coeff == 0 || std::abs(coeff) < coeff_activity_zero) { continue; }
     const i_t idx  = problem.variables[k];
     const f_t low  = coeff > 0 ? lower[idx] : upper[idx];
     const f_t high = coeff > 0 ? upper[idx] : lower[idx];
@@ -134,6 +134,7 @@ std::optional<f_t> naive_candidate(row_side_t side,
 }
 
 // Throws a ValidationError unless every tolerance is finite and nonnegative,
+// coeff_activity_zero <= coeff_deduction_zero,
 // min_continuous_reduction lies in [0, 1] and max_candidate_bound is nonnegative (it may be
 // infinite).
 template <typename f_t>
@@ -143,8 +144,9 @@ inline void check_tolerances(const propagation_tolerances_t<f_t>& tolerances)
   cuopt_expects(
     finite_nonnegative(tolerances.absolute) && finite_nonnegative(tolerances.relative) &&
       finite_nonnegative(tolerances.integrality) && finite_nonnegative(tolerances.bound_update) &&
-      finite_nonnegative(tolerances.zero) && finite_nonnegative(tolerances.coefficient_zero) &&
-      finite_nonnegative(tolerances.min_deduction_coefficient) &&
+      finite_nonnegative(tolerances.zero) && finite_nonnegative(tolerances.coeff_activity_zero) &&
+      finite_nonnegative(tolerances.coeff_deduction_zero) &&
+      tolerances.coeff_activity_zero <= tolerances.coeff_deduction_zero &&
       tolerances.min_continuous_reduction >= 0 && tolerances.min_continuous_reduction <= 1 &&
       tolerances.max_candidate_bound >= 0,
     error_type_t::ValidationError,
@@ -190,9 +192,9 @@ void get_update_candidates(const propagation_problem_t<i_t, f_t>& p,
     if (lower_redundant && upper_redundant) { continue; }
     for (i_t k = p.offsets[row]; k < p.offsets[row + 1]; ++k) {
       const f_t coeff = p.coefficients[k];
-      if (coeff == 0 || std::abs(coeff) < tolerances.coefficient_zero) { continue; }
+      if (coeff == 0 || std::abs(coeff) < tolerances.coeff_activity_zero) { continue; }
       // The term stays in the activity, but dividing by it would amplify rounding error.
-      if (std::abs(coeff) <= tolerances.min_deduction_coefficient) { continue; }
+      if (std::abs(coeff) <= tolerances.coeff_deduction_zero) { continue; }
       const i_t idx = p.variables[k];
       const f_t l_j = lower[idx];
       const f_t u_j = upper[idx];
@@ -353,7 +355,7 @@ propagation_result_t naive_domain_propagator_t<i_t, f_t>::propagate(int max_roun
     for (i_t row = 0; row < p_->n_constraints(); ++row) {
       ++result.rows_processed;
       activities[row] = detail::compute_naive_activity(
-        *p_, lower_start, upper_start, row, tolerances_.coefficient_zero, result);
+        *p_, lower_start, upper_start, row, tolerances_.coeff_activity_zero, result);
       if (detail::is_row_infeasible(
             p_->row_lower[row], p_->row_upper[row], activities[row], tolerances_)) {
         infeasible_   = true;
